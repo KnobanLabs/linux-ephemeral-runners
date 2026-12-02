@@ -196,6 +196,26 @@ func diskFree(console string) (int64, bool) {
 	return 0, false
 }
 
+// checkImageDisks warns about each image whose disk is smaller than
+// image_disk_gb, which only a rebuild changes.
+func checkImageDisks(ctx context.Context, log *slog.Logger, cfg *Config, q *QEMU) {
+	want := int64(cfg.Host.ImageDiskGB) << 30
+	for _, name := range cfg.Images() {
+		if !ubuntuImageRE.MatchString(name) {
+			continue
+		}
+		size, err := q.virtualSize(ctx, cfg.Host.ImagePath(name))
+		if err != nil {
+			log.Warn("Can't tell the image's disk size", slog.String("image", name), slog.Any("error", err))
+			continue
+		}
+		if size < want {
+			log.Warn("The image's disk is smaller than image_disk_gb; rebuild it with `sudo systemctl start ephemeral-runners-images`",
+				slog.String("image", name), slog.Int64("diskGiB", size>>30), slog.Int("imageDiskGB", cfg.Host.ImageDiskGB))
+		}
+	}
+}
+
 // checkFreeDisk says what disk and swap each pool's jobs start with, and
 // warns about a pool whose image can't leave free_disk_gb free once the
 // swapfile is made, going by what the image's build found free.

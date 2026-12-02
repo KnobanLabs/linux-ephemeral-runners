@@ -59,6 +59,22 @@ func (q *QEMU) img(ctx context.Context, args ...string) error {
 	return nil
 }
 
+// virtualSize is the size, in bytes, of the disk an image gives a VM. -U
+// reads it even while running VMs hold the image open.
+func (q *QEMU) virtualSize(ctx context.Context, image string) (int64, error) {
+	out, err := exec.CommandContext(ctx, q.ImgBin, "info", "-U", "--output=json", image).Output()
+	if err != nil {
+		return 0, fmt.Errorf("qemu-img info %s: %w", image, err)
+	}
+	var info struct {
+		VirtualSize int64 `json:"virtual-size"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil {
+		return 0, fmt.Errorf("qemu-img info %s: %w", image, err)
+	}
+	return info.VirtualSize, nil
+}
+
 // CreateOverlay makes a copy-on-write disk on top of a golden image. It is
 // instant and starts empty: the VM's writes land in it, and the golden image
 // is never changed.

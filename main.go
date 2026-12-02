@@ -29,7 +29,8 @@ commands:
            then exit
   cleanup  delete leftover VMs and their runner registrations, then exit
   build-image [-disk-gb N] [name...]
-           build golden images (default: every image the deployments use).
+           build golden images (default: every image the deployments use),
+           with disks of host.toml's image_disk_gb GiB unless -disk-gb says.
            Names are ubuntu-<version>, e.g. ubuntu-24.04
   remove-scale-sets <deployment.toml>
            delete one deployment's runner scale sets from GitHub, to retire
@@ -316,6 +317,7 @@ func check(ctx context.Context, cfg *Config, log *slog.Logger) error {
 	log.Info("Preload for image builds", slog.Any("node", preload.Node), slog.Int("npmPackages", len(preload.NPMPackages)),
 		slog.Any("playwright", preload.Playwright), slog.Int("dockerImages", len(preload.DockerImages)))
 	checkPreloadRecords(log, cfg, preload)
+	checkImageDisks(ctx, log, cfg, qemu)
 	checkFreeDisk(log, cfg)
 	for _, d := range cfg.Deployments {
 		client, err := newClient(ctx, d)
@@ -353,13 +355,13 @@ func cleanup(ctx context.Context, cfg *Config, log *slog.Logger) error {
 // buildImagesCommand builds the named images, or with none named, every
 // image the installed deployments use.
 func buildImagesCommand(ctx context.Context, configDir string, args []string) error {
-	fs := flag.NewFlagSet("build-image", flag.ContinueOnError)
-	diskGB := fs.Int("disk-gb", 80, "disk size of the image (jobs get this much disk)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
 	host, err := LoadHost(configDir)
 	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("build-image", flag.ContinueOnError)
+	diskGB := fs.Int("disk-gb", host.ImageDiskGB, "disk size of the image in GiB (jobs get this much disk); default: host.toml's image_disk_gb")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	preload, err := LoadPreload(configDir)

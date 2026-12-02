@@ -157,6 +157,19 @@ func TestRepoConfigs(t *testing.T) {
 	}
 }
 
+func TestImageDiskGB(t *testing.T) {
+	h, err := LoadHost(writeConfigDir(t, "", nil))
+	if err != nil || h.ImageDiskGB != 80 {
+		t.Fatalf("default image_disk_gb = %d, %v", h.ImageDiskGB, err)
+	}
+	if h, err := LoadHost(writeConfigDir(t, "image_disk_gb = 120\n", nil)); err != nil || h.ImageDiskGB != 120 {
+		t.Fatalf("image_disk_gb = %d, %v", h.ImageDiskGB, err)
+	}
+	if _, err := LoadHost(writeConfigDir(t, "image_disk_gb = 10\n", nil)); err == nil || !strings.Contains(err.Error(), "image_disk_gb") {
+		t.Fatalf("expected image_disk_gb = 10 to be refused, got %v", err)
+	}
+}
+
 func TestValidateConfig(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "acme", "config.toml")
