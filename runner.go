@@ -162,7 +162,7 @@ func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner)
 	// The registration reaches the VM as a tiny read-only disk, which goes
 	// with the VM's directory.
 	jitFile := filepath.Join(dir, "jit.raw")
-	if err := os.WriteFile(jitFile, jitDisk(jit.EncodedJITConfig), 0o600); err != nil {
+	if err := os.WriteFile(jitFile, jitDisk(jit.EncodedJITConfig, c.pool.guestSettings()), 0o600); err != nil {
 		return err
 	}
 	console, err := os.Create(filepath.Join(dir, "console.log"))
@@ -221,10 +221,12 @@ func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner)
 	}
 }
 
-// jitDisk lays a registration out as a disk image: one line of text, padded
-// with zeros to whole 512-byte sectors. The guest reads the first line.
-func jitDisk(jit string) []byte {
-	data := []byte(jit + "\n")
+// jitDisk lays a registration out as a disk image: the registration on the
+// first line and the pool's guest settings on the second, padded with zeros
+// to whole 512-byte sectors. A guest from before the settings reads only the
+// first line.
+func jitDisk(jit, settings string) []byte {
+	data := []byte(jit + "\n" + settings + "\n")
 	if pad := len(data) % 512; pad != 0 {
 		data = append(data, make([]byte, 512-pad)...)
 	}

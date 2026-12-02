@@ -316,6 +316,7 @@ func check(ctx context.Context, cfg *Config, log *slog.Logger) error {
 	log.Info("Preload for image builds", slog.Any("node", preload.Node), slog.Int("npmPackages", len(preload.NPMPackages)),
 		slog.Any("playwright", preload.Playwright), slog.Int("dockerImages", len(preload.DockerImages)))
 	checkPreloadRecords(log, cfg, preload)
+	checkFreeDisk(log, cfg)
 	for _, d := range cfg.Deployments {
 		client, err := newClient(ctx, d)
 		if err != nil {

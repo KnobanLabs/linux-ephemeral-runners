@@ -19,11 +19,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-//go:embed images/provision.sh images/preload.sh images/eph-runner.service images/eph-runner-prepare images/eph-runner-start images/90-eph-runner.rules
+//go:embed images/provision.sh images/preload.sh images/eph-runner.service images/eph-runner-prepare images/eph-runner-start images/eph-reserve images/90-eph-runner.rules
 var guestFiles embed.FS
 
 const (
@@ -139,27 +140,84 @@ func buildImage(ctx context.Context, log *slog.Logger, q *QEMU, h HostConfig, pr
 	if err := os.Chmod(tmp, 0o644); err != nil {
 		return err
 	}
-	// The old record goes first, so a build cut short from here on leaves
-	// no record, which check reports, rather than one for another image.
+	// The old records go first, so a build cut short from here on leaves
+	// none, which check reports, rather than ones for another image.
 	record := h.PreloadRecordPath(name)
-	if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	freeRecord := h.FreeDiskRecordPath(name)
+	for _, r := range []string{record, freeRecord} {
+		if err := os.Remove(r); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	if err := os.Rename(tmp, h.ImagePath(name)); err != nil {
 		return err
 	}
 	// The image is in place by now, so a record that can't be written
-	// doesn't fail the build: check reports the image as preloading nothing.
-	err = os.WriteFile(record+".new", []byte(preloadRecord(preload, failed)), 0o644)
-	if err == nil {
-		err = os.Rename(record+".new", record)
-	}
-	if err != nil {
-		_ = os.Remove(record + ".new")
+	// doesn't fail the build: check reports the image as preloading
+	// nothing, or as not knowing what it leaves free.
+	if err := writeRecord(record, preloadRecord(preload, failed)); err != nil {
 		log.Warn("Can't record what the image preloads", slog.Any("error", err))
+	}
+	if free, ok := diskFree(console.Name()); !ok {
+		log.Warn("The build didn't say what the image leaves free", slog.String("log", buildLog))
+	} else if err := writeRecord(freeRecord, strconv.FormatInt(free, 10)+"\n"); err != nil {
+		log.Warn("Can't record what the image leaves free", slog.Any("error", err))
 	}
 	log.Info("Image ready", slog.String("path", h.ImagePath(name)), slog.Duration("took", time.Since(start).Round(time.Second)))
 	return nil
+}
+
+// writeRecord writes a record beside an image, whole or not at all.
+func writeRecord(path, data string) error {
+	err := os.WriteFile(path+".new", []byte(data), 0o644)
+	if err == nil {
+		err = os.Rename(path+".new", path)
+	}
+	if err != nil {
+		_ = os.Remove(path + ".new")
+	}
+	return err
+}
+
+// diskFree is the free space, in bytes, that provision.sh found on the
+// image's / when it was done.
+func diskFree(console string) (int64, bool) {
+	data, err := os.ReadFile(console)
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "EPH-DISK-FREE="); ok {
+			n, err := strconv.ParseInt(v, 10, 64)
+			return n, err == nil && n >= 0
+		}
+	}
+	return 0, false
+}
+
+// checkFreeDisk says what disk and swap each pool's jobs start with, and
+// warns about a pool whose image can't leave free_disk_gb free once the
+// swapfile is made, going by what the image's build found free.
+func checkFreeDisk(log *slog.Logger, cfg *Config) {
+	for _, d := range cfg.Deployments {
+		for _, p := range d.Pools {
+			log := log.With(slog.String("deployment", d.Name), slog.String("pool", p.Name), slog.String("image", p.Image))
+			log.Info("Job disk", slog.Int("freeDiskGB", p.FreeDiskGB), slog.Int("swapMB", p.SwapMB))
+			if p.FreeDiskGB == 0 || !ubuntuImageRE.MatchString(p.Image) {
+				continue
+			}
+			data, err := os.ReadFile(cfg.Host.FreeDiskRecordPath(p.Image))
+			free, perr := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+			if err != nil || perr != nil {
+				log.Warn("Can't tell whether the image leaves free_disk_gb free, since its build didn't record it; rebuild it with `sudo systemctl start ephemeral-runners-images`")
+				continue
+			}
+			if need := int64(p.FreeDiskGB)*1_000_000_000 + int64(p.SwapMB)<<20; free < need {
+				log.Warn("The image leaves less free than free_disk_gb and swap_mb need, so jobs start short of free_disk_gb",
+					slog.Int64("imageFreeBytes", free), slog.Int64("neededBytes", need))
+			}
+		}
+	}
 }
 
 // fetchCloudImage downloads Ubuntu's cloud image for version into cacheDir,

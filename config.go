@@ -108,6 +108,25 @@ type Pool struct {
 	MinIdle int `toml:"min_idle"`
 	// QEMUArgs are extra arguments for qemu-system-x86_64.
 	QEMUArgs []string `toml:"qemu_args"`
+	// FreeDiskGB is how much of the disk, in GB of 10^9 bytes, a job finds
+	// free on / when it starts; the guest reserves the rest before the
+	// runner starts. 0 leaves jobs all the image's free space.
+	FreeDiskGB int `toml:"free_disk_gb"`
+	// SwapMB is the size of the guest's /swapfile, in MiB. 0 means no swap.
+	SwapMB int `toml:"swap_mb"`
+}
+
+// A pool's disk and swap default to GitHub's standard Linux runners: the
+// 14 GB of storage GitHub documents, and ubuntu-24.04's 3 GB /swapfile.
+const (
+	defaultFreeDiskGB = 14
+	defaultSwapMB     = 3072
+)
+
+// guestSettings is what the guest reads from the registration disk's second
+// line to size its swapfile and reserve the disk.
+func (p Pool) guestSettings() string {
+	return fmt.Sprintf("free_disk_gb=%d swap_mb=%d", p.FreeDiskGB, p.SwapMB)
 }
 
 // Duration lets TOML values like "6h" decode into a time.Duration.
@@ -217,7 +236,14 @@ func LoadDeployment(path string) (*Deployment, error) {
 		RunnerGroup: "Default",
 		JobTimeout:  Duration{6 * time.Hour},
 	}
-	if _, err := toml.DecodeFile(path, d); err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if _, err := toml.Decode(string(data), d); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := poolDefaults(string(data), d.Pools); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if app := d.GitHubApp; app != nil && strings.HasPrefix(app.PrivateKeyPath, "~/") {
@@ -228,6 +254,29 @@ func LoadDeployment(path string) (*Deployment, error) {
 		return nil, fmt.Errorf("deployment %q (%s): %w", d.Name, path, err)
 	}
 	return d, nil
+}
+
+// poolDefaults fills in the settings a file leaves out of its pools whose 0
+// turns something off, so their default can't be the zero value.
+func poolDefaults(data string, pools []Pool) error {
+	var set struct {
+		Pool []struct {
+			FreeDiskGB *int `toml:"free_disk_gb"`
+			SwapMB     *int `toml:"swap_mb"`
+		} `toml:"pool"`
+	}
+	if _, err := toml.Decode(data, &set); err != nil {
+		return err
+	}
+	for i, p := range set.Pool {
+		if p.FreeDiskGB == nil {
+			pools[i].FreeDiskGB = defaultFreeDiskGB
+		}
+		if p.SwapMB == nil {
+			pools[i].SwapMB = defaultSwapMB
+		}
+	}
+	return nil
 }
 
 func (c *Config) Validate() error {
@@ -297,6 +346,9 @@ func (d *Deployment) Validate() error {
 		if p.MinIdle < 0 || p.MinIdle > p.MaxRunners {
 			errs = append(errs, fmt.Errorf("pool %q: min_idle must be between 0 and max_runners", p.Name))
 		}
+		if p.FreeDiskGB < 0 || p.SwapMB < 0 {
+			errs = append(errs, fmt.Errorf("pool %q: free_disk_gb and swap_mb must not be negative (0 turns them off)", p.Name))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -310,6 +362,12 @@ func (h HostConfig) ImagePath(name string) string {
 // preloads, for check to compare with preload.toml.
 func (h HostConfig) PreloadRecordPath(name string) string {
 	return filepath.Join(h.StateDir, "images", name+".preload")
+}
+
+// FreeDiskRecordPath is where build-image records how many bytes a golden
+// image left free on its /, for check to compare with the pools' free_disk_gb.
+func (h HostConfig) FreeDiskRecordPath(name string) string {
+	return filepath.Join(h.StateDir, "images", name+".free")
 }
 
 // VMsDir holds one directory per running VM.
