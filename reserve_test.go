@@ -6,14 +6,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // runReserve runs images/eph-reserve with settings, against fakes of the
-// commands that would change the disk, and a df that reports avail bytes
-// free. It returns what the script printed and the commands it ran.
-func runReserve(t *testing.T, settings, avail string) (string, []string) {
+// commands that would change the disk, and a df whose nth call reports the
+// nth of avail's words as the bytes free. failing names a fake that fails.
+// It returns what the script printed and the commands it ran.
+func runReserve(t *testing.T, settings, avail, failing string) (string, []string) {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
 	if err != nil {
@@ -22,12 +24,16 @@ func runReserve(t *testing.T, settings, avail string) (string, []string) {
 	bin := t.TempDir()
 	calls := filepath.Join(t.TempDir(), "calls")
 	fake := "#!/bin/sh\necho \"${0##*/} $*\" >>\"$CALLS\"\n"
-	for _, cmd := range []string{"fallocate", "chmod", "mkswap", "swapon", "install", "chattr"} {
-		if err := os.WriteFile(filepath.Join(bin, cmd), []byte(fake), 0o755); err != nil {
+	for _, cmd := range []string{"fallocate", "chmod", "mkswap", "swapon", "install", "chattr", "rm"} {
+		body := fake
+		if cmd == failing {
+			body += "exit 1\n"
+		}
+		if err := os.WriteFile(filepath.Join(bin, cmd), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	df := fake + "printf '        Avail\\n %s\\n' \"$AVAIL\"\n"
+	df := fake + "n=$(grep -c '^df ' \"$CALLS\")\nset -- $AVAIL\nshift $((n - 1))\nprintf '        Avail\\n %s\\n' \"$1\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "df"), []byte(df), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -57,25 +63,29 @@ func TestReserveScript(t *testing.T) {
 		return []string{"install -d -m 0700 /var/lib/eph-reserve", "fallocate -l " + n + " /var/lib/eph-reserve/reserve",
 			"chmod 0000 /var/lib/eph-reserve/reserve", "chattr +i /var/lib/eph-reserve/reserve"}
 	}
+	join := func(parts ...[]string) []string { return slices.Concat(parts...) }
 	for _, c := range []struct {
-		name, settings, avail, out string
-		ran                        []string
+		name, settings, avail, failing, out string
+		ran                                 []string
 	}{
-		{"swap, then all but 14 GB reserved", "free_disk_gb=14 swap_mb=3072", "61000000000",
-			"EPH-RESERVE free=61000000000 reserved=47000000000", append(append(append([]string{}, swap...), df), reserve("47000000000")...)},
-		{"exactly 14 GB free", "free_disk_gb=14 swap_mb=0", "14000000000",
+		{"swap, then all but 14 GB reserved", "free_disk_gb=14 swap_mb=3072", "61000000000 14000004096", "",
+			"EPH-RESERVE free=14000004096 reserved=47000000000", join(swap, []string{df}, reserve("47000000000"), []string{df})},
+		{"exactly 14 GB free", "free_disk_gb=14 swap_mb=0", "14000000000", "",
 			"EPH-RESERVE free=14000000000 reserved=0", []string{df}},
-		{"already short", "free_disk_gb=14 swap_mb=0", "12000000000",
+		{"already short", "free_disk_gb=14 swap_mb=0", "12000000000", "",
 			"EPH-RESERVE short=2000000000", []string{df}},
-		{"swap alone", "free_disk_gb=0 swap_mb=3072", "61000000000", "", swap},
-		{"an older controller's disk", "", "61000000000", "", nil},
-		{"settings in another order, and one unknown", "swap_mb=0 future=1 free_disk_gb=1", "1000000001",
-			"EPH-RESERVE free=1000000001 reserved=1", append([]string{df}, reserve("1")...)},
-		{"settings that aren't numbers", "free_disk_gb=1x swap_mb=-1", "61000000000", "", nil},
-		{"an empty setting", "free_disk_gb= swap_mb=", "61000000000", "", nil},
+		{"swap alone", "free_disk_gb=0 swap_mb=3072", "61000000000", "", "", swap},
+		{"a swapfile that can't be made, and the reserve all the same", "free_disk_gb=14 swap_mb=3072", "61000000000 14000000000", "mkswap",
+			"EPH-RESERVE swap failed\nEPH-RESERVE free=14000000000 reserved=47000000000",
+			join(swap[:3], []string{"rm -f /swapfile", df}, reserve("47000000000"), []string{df})},
+		{"an older controller's disk", "", "61000000000", "", "", nil},
+		{"settings in another order, and one unknown", "swap_mb=0 future=1 free_disk_gb=1", "1000000001 1000000000", "",
+			"EPH-RESERVE free=1000000000 reserved=1", join([]string{df}, reserve("1"), []string{df})},
+		{"settings that aren't numbers", "free_disk_gb=1x swap_mb=-1", "61000000000", "", "", nil},
+		{"an empty setting", "free_disk_gb= swap_mb=", "61000000000", "", "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out, ran := runReserve(t, c.settings, c.avail)
+			out, ran := runReserve(t, c.settings, c.avail, c.failing)
 			if out != c.out {
 				t.Errorf("printed %q, want %q", out, c.out)
 			}
@@ -130,11 +140,16 @@ func TestPrepareReadsTheSettings(t *testing.T) {
 
 func TestDiskFree(t *testing.T) {
 	console := filepath.Join(t.TempDir(), "console.log")
-	os.WriteFile(console, []byte("[   12.3] cloud-init[812]: + echo EPH-DISK-FREE=1\nEPH-RUNNER-VERSION=2.338.0\nEPH-DISK-FREE=65712345088\r\nEPH-BUILD-OK\n"), 0o600)
+	write := func(body string) {
+		if err := os.WriteFile(console, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[   12.3] cloud-init[812]: + echo EPH-DISK-FREE=1\nEPH-RUNNER-VERSION=2.338.0\nEPH-DISK-FREE=6571[  3.1] kernel\nEPH-DISK-FREE=65712345088\r\nEPH-BUILD-OK\n")
 	if free, ok := diskFree(console); !ok || free != 65712345088 {
 		t.Fatalf("diskFree = %d, %v", free, ok)
 	}
-	os.WriteFile(console, []byte("EPH-BUILD-OK\n"), 0o600)
+	write("EPH-BUILD-OK\n")
 	if _, ok := diskFree(console); ok {
 		t.Fatal("diskFree found a size in a log without one")
 	}
@@ -156,8 +171,11 @@ func TestCheckFreeDisk(t *testing.T) {
 		}}},
 	}
 	// ubuntu-26.04 leaves 14 GB, but not the swapfile's 3 GiB on top.
-	os.WriteFile(cfg.Host.FreeDiskRecordPath("ubuntu-24.04"), []byte("61000000000\n"), 0o644)
-	os.WriteFile(cfg.Host.FreeDiskRecordPath("ubuntu-26.04"), []byte("14000000000\n"), 0o644)
+	for image, free := range map[string]string{"ubuntu-24.04": "61000000000\n", "ubuntu-26.04": "14000000000\n"} {
+		if err := os.WriteFile(cfg.Host.FreeDiskRecordPath(image), []byte(free), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var out bytes.Buffer
 	checkFreeDisk(slog.New(slog.NewTextHandler(&out, nil)), cfg)
 	warned := map[string]string{}

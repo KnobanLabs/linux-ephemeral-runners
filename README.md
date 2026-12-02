@@ -427,10 +427,10 @@ container images [preloaded](#preloading). Before the runner starts, the VM
 makes its swapfile, then holds the space above `free_disk_gb` in a
 root-owned, immutable file, `/var/lib/eph-reserve/reserve`. ext4 allocates
 it without writing it, so it costs the host no disk, and whatever the image
-preloads, jobs start with the same free space. The VM's console log says what
-it found and reserved, on its `EPH-RESERVE` line. A disk that's already
-short of `free_disk_gb` isn't refused: the line says `short=` and by how
-many bytes, and the job runs with what there is.
+preloads, jobs start with the same free space. The VM's console log says
+what jobs find free and what it reserved, on its `EPH-RESERVE` line. A disk
+that's already short of `free_disk_gb` isn't refused: the line says
+`short=` and by how many bytes, and the job runs with what there is.
 
 Each build records beside its image what it left free, in
 `images/<name>.free`. `check` prints each pool's two settings, and warns

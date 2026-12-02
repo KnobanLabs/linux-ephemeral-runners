@@ -188,8 +188,9 @@ func diskFree(console string) (int64, bool) {
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "EPH-DISK-FREE="); ok {
-			n, err := strconv.ParseInt(v, 10, 64)
-			return n, err == nil && n >= 0
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+				return n, true
+			}
 		}
 	}
 	return 0, false

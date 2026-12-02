@@ -14,8 +14,10 @@
 # that's missing or 0 is skipped, so a disk from a controller without the
 # settings changes nothing. A disk already short of free_disk_gb is left as
 # it is, and the console says by how much: EPH-RESERVE short=<bytes>.
-# Otherwise it says what was free and how much of it was reserved:
-# EPH-RESERVE free=<bytes> reserved=<bytes>.
+# Otherwise it says what the job finds free, after the reserve, and how
+# much the reserve holds: EPH-RESERVE free=<bytes> reserved=<bytes>. A
+# swapfile that can't be made is logged and left out; the reserve is still
+# made.
 set -eu
 free_disk_gb=0
 swap_mb=0
@@ -28,15 +30,18 @@ done
 case $free_disk_gb in '' | *[!0-9]*) free_disk_gb=0 ;; esac
 case $swap_mb in '' | *[!0-9]*) swap_mb=0 ;; esac
 
+avail() { df -B1 --output=avail / | tail -n 1 | tr -d ' '; }
+
 if [ "$swap_mb" -gt 0 ]; then
-	fallocate -l "${swap_mb}MiB" /swapfile
-	chmod 0600 /swapfile
-	mkswap /swapfile >/dev/null
-	swapon /swapfile
+	if ! { fallocate -l "${swap_mb}MiB" /swapfile && chmod 0600 /swapfile &&
+		mkswap /swapfile >/dev/null && swapon /swapfile; }; then
+		echo "EPH-RESERVE swap failed"
+		rm -f /swapfile
+	fi
 fi
 
 if [ "$free_disk_gb" -gt 0 ]; then
-	free=$(df -B1 --output=avail / | tail -n 1 | tr -d ' ')
+	free=$(avail)
 	target=$((free_disk_gb * 1000000000))
 	if [ "$free" -lt "$target" ]; then
 		echo "EPH-RESERVE short=$((target - free))"
@@ -48,6 +53,7 @@ if [ "$free_disk_gb" -gt 0 ]; then
 		fallocate -l "$reserve" /var/lib/eph-reserve/reserve
 		chmod 0000 /var/lib/eph-reserve/reserve
 		chattr +i /var/lib/eph-reserve/reserve
+		free=$(avail)
 	fi
 	echo "EPH-RESERVE free=$free reserved=$reserve"
 fi
