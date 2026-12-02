@@ -50,6 +50,11 @@ max_runners = 8
 # Booted VMs kept waiting for jobs. Skips the ~10 s boot, but each one holds
 # its memory and CPU while idle.
 min_idle = 0
+# Each job starts with this many GB free on / and a swapfile of this many
+# MiB, like GitHub's ubuntu-24.04 runner; these are the defaults. 0 turns
+# either off. See "Sizing pools like GitHub-hosted runners" in the README.
+# free_disk_gb = 14
+# swap_mb = 3072
 
 [[pool]]
 name = "kvm-ubuntu-26.04-x64"

@@ -228,12 +228,55 @@ func TestCloudConfigCarriesGuestFiles(t *testing.T) {
 }
 
 func TestJITDisk(t *testing.T) {
-	d := jitDisk("abc")
-	if len(d) != 512 || string(d[:4]) != "abc\n" || d[511] != 0 {
-		t.Fatalf("jitDisk = %d bytes, starts %q", len(d), d[:4])
+	settings := Pool{FreeDiskGB: 14, SwapMB: 3072}.guestSettings()
+	d := jitDisk("abc", settings)
+	want := "abc\nfree_disk_gb=14 swap_mb=3072\n"
+	if len(d) != 512 || string(d[:len(want)]) != want || d[511] != 0 || strings.Trim(string(d[len(want):]), "\x00") != "" {
+		t.Fatalf("jitDisk = %d bytes, starts %q", len(d), d[:len(want)])
 	}
-	if len(jitDisk(strings.Repeat("x", 600))) != 1024 {
+	if len(jitDisk(strings.Repeat("x", 600), settings)) != 1024 {
 		t.Fatal("expected two sectors")
+	}
+}
+
+func TestPoolDiskSettings(t *testing.T) {
+	load := func(pools string) (*Deployment, error) {
+		path := filepath.Join(t.TempDir(), "acme.toml")
+		body := strings.Replace(deploymentTOML("https://github.com/acme"), testPools, pools, 1)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadDeployment(path)
+	}
+	pool := func(name, extra string) string {
+		return "[[pool]]\nname = \"" + name + "\"\nimage = \"ubuntu-24.04\"\ncpu = 2\nmemory_mb = 8192\nmax_runners = 1\n" + extra
+	}
+
+	// Left out, both default to GitHub's ubuntu-24.04; 0 turns either off,
+	// in any pool of the file.
+	d, err := load(pool("p", "") + pool("off", "free_disk_gb = 0\nswap_mb = 0\n") +
+		pool("big", "free_disk_gb = 20\n") + pool("noswap", "swap_mb = 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(d.Pools))
+	for i, p := range d.Pools {
+		got[i] = p.Name + " " + p.guestSettings()
+	}
+	want := []string{
+		"p free_disk_gb=14 swap_mb=3072",
+		"off free_disk_gb=0 swap_mb=0",
+		"big free_disk_gb=20 swap_mb=3072",
+		"noswap free_disk_gb=14 swap_mb=0",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("pools = %q, want %q", got, want)
+	}
+
+	for _, bad := range []string{"free_disk_gb = -1\n", "swap_mb = -1\n"} {
+		if _, err := load(pool("p", bad)); err == nil || !strings.Contains(err.Error(), "must not be negative") {
+			t.Errorf("%q: expected a negative setting to be rejected, got %v", bad, err)
+		}
 	}
 }
 

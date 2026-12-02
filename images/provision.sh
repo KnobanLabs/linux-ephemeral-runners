@@ -117,7 +117,7 @@ apt-get check
 install -m 0644 "$guest/eph-runner.service" /etc/systemd/system/
 install -m 0644 "$guest/90-eph-runner.rules" /etc/udev/rules.d/
 install -d /usr/local/libexec
-install -m 0755 "$guest/eph-runner-prepare" "$guest/eph-runner-start" /usr/local/libexec/
+install -m 0755 "$guest/eph-runner-prepare" "$guest/eph-runner-start" "$guest/eph-reserve" /usr/local/libexec/
 
 # Networking that doesn't depend on this build VM's interface name or MAC.
 rm -f /etc/netplan/50-cloud-init.yaml
@@ -145,4 +145,6 @@ fstrim -av || true
 sync
 
 echo "EPH-RUNNER-VERSION=$runner_version" >/dev/console
+# What a job VM finds free on / before eph-reserve, for check.
+echo "EPH-DISK-FREE=$(df -B1 --output=avail / | tail -n 1 | tr -d ' ')" >/dev/console
 echo "EPH-BUILD-OK" >/dev/console
