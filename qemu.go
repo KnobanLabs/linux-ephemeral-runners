@@ -62,9 +62,12 @@ func (q *QEMU) img(ctx context.Context, args ...string) error {
 // virtualSize is the size, in bytes, of the disk an image gives a VM. -U
 // reads it even while running VMs hold the image open.
 func (q *QEMU) virtualSize(ctx context.Context, image string) (int64, error) {
-	out, err := exec.CommandContext(ctx, q.ImgBin, "info", "-U", "--output=json", image).Output()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, q.ImgBin, "info", "-U", "--output=json", image)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("qemu-img info %s: %w", image, err)
+		return 0, fmt.Errorf("qemu-img info %s: %w: %s", image, err, strings.TrimSpace(stderr.String()))
 	}
 	var info struct {
 		VirtualSize int64 `json:"virtual-size"`

@@ -204,6 +204,9 @@ func checkImageDisks(ctx context.Context, log *slog.Logger, cfg *Config, q *QEMU
 		if !ubuntuImageRE.MatchString(name) {
 			continue
 		}
+		if _, err := os.Stat(cfg.Host.ImagePath(name)); err != nil {
+			continue // checkImages reports it
+		}
 		size, err := q.virtualSize(ctx, cfg.Host.ImagePath(name))
 		if err != nil {
 			log.Warn("Can't tell the image's disk size", slog.String("image", name), slog.Any("error", err))
