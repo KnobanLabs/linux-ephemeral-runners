@@ -18,6 +18,12 @@ state_dir = "/var/lib/ephemeral-runners"
 
 qemu = "qemu-system-x86_64"
 
+# Each golden image's disk size in GiB, which is the disk each job gets.
+# Every build uses it, the weekly rebuild included, and an image keeps its
+# size until it's rebuilt. A pool with a large free_disk_gb needs a larger
+# one: see "Sizing pools like GitHub-hosted runners" in README.md.
+image_disk_gb = 80
+
 # VM directories named "<vm_prefix>-*" belong to this controller; leftovers
 # are deleted on startup.
 vm_prefix = "eph"

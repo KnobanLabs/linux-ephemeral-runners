@@ -387,6 +387,17 @@ hundred MB on top of its memory):
 sudo systemctl set-property system-ephemeralrunners.slice MemoryMax=124G
 ```
 
+Disk is what jobs write. Each VM's disk is a copy-on-write overlay that
+grows only with what its guest writes, up to the image's `image_disk_gb`.
+With a pool's `free_disk_gb`, a VM writes at most about that much, plus
+`swap_mb` once it swaps, plus whatever the job frees of the image's own
+files and fills again (a step that prunes preloaded images or browsers, for
+example): at most `free_disk_gb`, `swap_mb` and the image's used space
+together, and never more than `image_disk_gb`, which a job that removes its
+reserve with sudo can reach. So `state_dir`'s filesystem
+needs that much for every VM at once, plus up to three images while a
+rebuild runs.
+
 A pool's `max_runners` is an upper bound on top of the budgets, and jobs
 beyond what fits wait in GitHub's queue. Image builds (weekly, about 4 vCPUs
 and 8 GB for a quarter of an hour or more) run outside the budget: their
@@ -420,24 +431,38 @@ storage for its standard runners. Two pool settings change them:
 | `swap_mb` | 3072 | the size of the VM's `/swapfile` in MiB; 0 means no swap |
 
 The disk itself stays bigger. A job's disk is the golden image's virtual
-size: 80 GB, `build-image`'s default, which the weekly rebuild always uses.
-The image's own files use part of it: about 4 GB, and about 15 GB with
-Node.js, a lockfile's npm packages, Playwright's browsers and a dozen
-container images [preloaded](#preloading). Before the runner starts, the VM
-makes its swapfile, then holds the space above `free_disk_gb` in a
-root-owned, immutable file, `/var/lib/eph-reserve/reserve`. ext4 allocates
-it without writing it, so it costs the host no disk, and whatever the image
-preloads, jobs start with the same free space. The VM's console log says
-what jobs find free and what it reserved, on its `EPH-RESERVE` line. A disk
-that's already short of `free_disk_gb` isn't refused: the line says
-`short=` and by how many bytes, and the job runs with what there is.
+size: `image_disk_gb` in `host.toml`, 80 GiB by default and at least 20,
+which every build uses, the weekly rebuild and `install.sh`'s first build
+included. (`build-image -disk-gb` builds an image of another size, which
+jobs get until the next rebuild.) The image's own files use part of it:
+about 4 GB, and about 15 GB with Node.js, a lockfile's npm packages,
+Playwright's browsers and a dozen container images [preloaded](#preloading).
+Before the runner starts, the VM makes its swapfile, then holds the space
+above `free_disk_gb` in a root-owned, immutable file,
+`/var/lib/eph-reserve/reserve`. ext4 allocates it without writing it, so it
+costs the host no disk, and whatever the image preloads, jobs start with the
+same free space. The VM's console log says what jobs find free and what it
+reserved, on its `EPH-RESERVE` line. A disk that's already short of
+`free_disk_gb` isn't refused: the line says `short=` and by how many bytes,
+and the job runs with what there is.
+
+A pool sized like one of GitHub's larger runners needs a larger image disk
+too. GitHub's `ubuntu-24.04-large` with 4 vCPUs and 16 GB starts a job with
+about 90 GB free, so a pool matching it has `free_disk_gb = 90`. An image's
+filesystem is about 4.5% smaller than its disk, and the swapfile and the
+image's own files come out of it too. So with an image using 15 GiB,
+`image_disk_gb = 120` leaves about 96 GiB (103 GB) free after a 3 GiB
+swapfile: the 90 GB, and about 13 GB more for the image to grow into.
+Raising `image_disk_gb` takes effect when the images are rebuilt.
 
 Each build records beside its image what it left free, in
 `images/<name>.free`. `check` prints each pool's two settings, and warns
-about a pool whose image can't leave `free_disk_gb` free once the swapfile is
-made, or which was built before images had the reserve, and needs a rebuild
-for it. A job with sudo could still remove the reserve, as it could free
-space on GitHub's runner: it's there to make jobs alike, not to confine them.
+about a pool whose image can't leave `free_disk_gb` free once the swapfile
+is made, or which was built before images had the reserve, and needs a
+rebuild for it. It also warns about an image whose disk is smaller than
+`image_disk_gb`, which a rebuild changes. A job with sudo could still remove
+the reserve, as it could free space on GitHub's runner: it's there to make
+jobs alike, not to confine them.
 
 ## Preloading
 

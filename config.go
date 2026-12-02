@@ -47,6 +47,10 @@ type HostConfig struct {
 	StateDir string `toml:"state_dir"`
 	// QEMU is the qemu-system-x86_64 binary.
 	QEMU string `toml:"qemu"`
+	// ImageDiskGB is each golden image's disk size in GiB, which is the
+	// disk each job gets. Image builds use it; an image built at another
+	// size keeps that size until it is rebuilt.
+	ImageDiskGB int `toml:"image_disk_gb"`
 
 	// VMPrefix marks VMs owned by this controller. Any VM directory under
 	// state_dir/vms named "<prefix>-*" is deleted on startup.
@@ -153,6 +157,7 @@ func defaultHost() HostConfig {
 		HostReservedMB: 8 * 1024,
 		StateDir:       "/var/lib/ephemeral-runners",
 		QEMU:           "qemu-system-x86_64",
+		ImageDiskGB:    80,
 		VMPrefix:       "eph",
 		LogLevel:       "info",
 	}
@@ -290,6 +295,9 @@ func (c *Config) Validate() error {
 	}
 	if !filepath.IsAbs(h.StateDir) {
 		errs = append(errs, errors.New("state_dir must be an absolute path"))
+	}
+	if h.ImageDiskGB < 20 {
+		errs = append(errs, errors.New("image_disk_gb must be at least 20"))
 	}
 	// Two deployments registering the same scale set would fight over its
 	// message session.

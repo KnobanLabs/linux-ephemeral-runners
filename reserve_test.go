@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -152,6 +154,57 @@ func TestDiskFree(t *testing.T) {
 	write("EPH-BUILD-OK\n")
 	if _, ok := diskFree(console); ok {
 		t.Fatal("diskFree found a size in a log without one")
+	}
+}
+
+func TestCheckImageDisks(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	state := t.TempDir()
+	if err := os.Mkdir(filepath.Join(state, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A qemu-img that reports each image's size from a file beside it, and
+	// fails for an image without one.
+	img := filepath.Join(t.TempDir(), "qemu-img")
+	script := "#!/bin/sh\n[ \"$1 $2 $3\" = 'info -U --output=json' ] || exit 2\nsize=$(LC_ALL=C cat \"$4.size\") || exit 1\nprintf '{\"virtual-size\": %s, \"format\": \"qcow2\"}' \"$size\"\n"
+	if err := os.WriteFile(img, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{
+		Host: HostConfig{StateDir: state, ImageDiskGB: 120},
+		Deployments: []*Deployment{{Name: "acme", Pools: []Pool{
+			{Name: "a", Image: "ubuntu-24.04"}, {Name: "b", Image: "ubuntu-26.04"},
+			{Name: "c", Image: "ubuntu-22.04"}, {Name: "d", Image: "custom"},
+		}}},
+	}
+	for image, size := range map[string]int64{"ubuntu-24.04": 80 << 30, "ubuntu-26.04": 120 << 30, "custom": 20 << 30} {
+		if err := os.WriteFile(cfg.Host.ImagePath(image)+".size", []byte(fmt.Sprint(size)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every image but ubuntu-20.04 exists; qemu-img can't read ubuntu-22.04.
+	cfg.Deployments[0].Pools = append(cfg.Deployments[0].Pools, Pool{Name: "e", Image: "ubuntu-20.04"})
+	for _, image := range []string{"ubuntu-24.04", "ubuntu-26.04", "ubuntu-22.04", "custom"} {
+		if err := os.WriteFile(cfg.Host.ImagePath(image), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	checkImageDisks(context.Background(), slog.New(slog.NewTextHandler(&out, nil)), cfg, &QEMU{ImgBin: img})
+	got := out.String()
+	if !strings.Contains(got, `image=ubuntu-24.04 diskGiB=80 imageDiskGB=120`) || !strings.Contains(got, "ephemeral-runners-images") {
+		t.Errorf("no warning for the 80 GiB image:\n%s", got)
+	}
+	if strings.Contains(got, "image=ubuntu-26.04") || strings.Contains(got, "image=custom") {
+		t.Errorf("warned about an image at the size, or a custom one:\n%s", got)
+	}
+	if !strings.Contains(got, `msg="Can't tell the image's disk size" image=ubuntu-22.04`) || !strings.Contains(got, "No such file") {
+		t.Errorf("no warning, with qemu-img's error, for an image it can't read:\n%s", got)
+	}
+	if strings.Contains(got, "image=ubuntu-20.04") {
+		t.Errorf("warned about a missing image, which checkImages reports:\n%s", got)
 	}
 }
 
