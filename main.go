@@ -237,6 +237,7 @@ func run(ctx context.Context, cfg *Config, log *slog.Logger) error {
 	}
 	logBudget(log, cfg, budget, sizes)
 	checkDiskBound(log, cfg, budget, sizes)
+	checkHoldBound(log, cfg)
 	host := NewHost(budget, cfg.Host.HoldAfter.Duration, log)
 	// Runners get their own context so shutdown can drain them after the
 	// listeners have stopped taking new jobs.
@@ -326,6 +327,7 @@ func check(ctx context.Context, cfg *Config, log *slog.Logger) error {
 	}
 	log.Info("QEMU and images present", slog.Any("images", cfg.Images()))
 	checkDiskBound(log, cfg, budget, sizes)
+	checkHoldBound(log, cfg)
 	// Image builds read preload.toml; the controller never does.
 	preload, err := LoadPreload(cfg.Dir)
 	if err != nil {

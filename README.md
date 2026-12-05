@@ -390,9 +390,11 @@ disk also serves anything else**.
 small job starts beside a big one that is still waiting for room. Once a VM
 has waited `hold_after` without fitting, nothing else starts until it does:
 the jobs already running end and leave it their room, so it waits at most
-about `hold_after` plus the longest of them. One VM holds the host at a time,
-the oldest. The log says `Holding for <deployment>/<pool> since <time>` and,
-once it starts, `Hold released after <duration>`.
+about `hold_after` plus the longest of them, which `job_timeout` bounds
+(leave `job_timeout` set when `hold_after` is). One VM holds the host at a
+time, the oldest. The log says `Holding for <deployment>/<pool> since <time>`
+and, once it starts or is given up, `Hold released after <duration>`, with
+`started` saying which.
 
 **What each pool asks GitHub for.** Each pool tells GitHub how many of its
 jobs it can take: the VMs it has, plus as many more as would start now, or,
