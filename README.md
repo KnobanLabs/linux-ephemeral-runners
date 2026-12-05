@@ -416,9 +416,10 @@ With a pool's `free_disk_gb`, a VM writes at most about that much, plus
 files and fills again (a step that prunes preloaded images or browsers, for
 example): at most `free_disk_gb`, `swap_mb` and the image's used space
 together, and never more than `image_disk_gb`, which a job that removes its
-reserve with sudo can reach. So `state_dir`'s filesystem
-needs that much for every VM at once, plus up to three images while a
-rebuild runs.
+reserve with sudo can reach. Each VM's directory also holds its console
+log, which the controller caps at 16 MiB however much the VM prints. So
+`state_dir`'s filesystem needs that much for every VM at once, plus up to
+three images while a rebuild runs.
 
 A pool's `max_runners` is an upper bound on top of the budgets, and jobs
 beyond what fits wait in GitHub's queue. Image builds (weekly, about 4 vCPUs
