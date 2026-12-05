@@ -83,8 +83,26 @@ flowchart TB
 ```yaml
 jobs:
   build:
-    runs-on: kvm-ubuntu-x64   # a pool name from your deployment's config
+    runs-on: kvm-ubuntu-x64   # a pool's label, or its name when it has no labels
 ```
+
+A pool with `labels` registers those labels alone: its name is then not
+one of them, so a workflow that targets a pool by its name while the pool
+also has labels must add the name to `labels`. Do that, or move such
+workflows to a label, before updating a host from a version that also
+registered the name: jobs queued under a name that stops being a label wait
+for a runner nobody serves. `ephemeral-runners check`, which `install.sh`
+runs, prints the labels GitHub holds for each pool's scale set, and which
+change on the controller's next start.
+
+A pool with no labels has its name as its only label. Workflows target
+labels, never a pool's name. This is routing, not separation: a label isn't
+a security boundary. Every repository the runner
+group admits can name any of its labels in `runs-on`, and any runner
+registered in the group can claim any label (anyone with the GitHub App's
+key can register one), so jobs that need separation use a separate runner
+group, and with it a deployment of their own. See the [security
+model](#security-model).
 
 Jobs run as `runner` with passwordless sudo and Docker, in
 `/home/runner/work/<repo>/<repo>`, as on GitHub-hosted runners. `setup-*`
@@ -193,14 +211,18 @@ afterwards, so workflows don't change when the host or the maintainer does.
    deployments at once.
 
 7. **Verify.** Copy `examples/smoke_test.yaml` into `.github/workflows/` of a
-   **private** repo that can use the runners, and run it with your pool names:
+   **private** repo that can use the runners, and run it with what your
+   pools answer to in `runs-on`: each pool's name, or one of its labels if it
+   has any (`check` prints them):
 
    ```bash
    gh workflow run smoke_test.yaml -R <org>/<private-repo> -f pools='["<pool-1>", "<pool-2>"]'
    ```
 
    It runs 3 jobs per pool, fails if any job sees another's files, and checks
-   that jobs can reach the internet but not the host.
+   that jobs can reach the internet but not the host. A label that several
+   hosts share sends the jobs to any of them, so the test then covers that
+   label, not one host.
 
 ### Creating the GitHub App
 
