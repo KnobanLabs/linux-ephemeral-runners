@@ -45,10 +45,12 @@ name = "kvm-ubuntu-x64"
 image = "ubuntu-24.04"
 cpu = 2
 memory_mb = 8192
-# An upper bound; the host budget usually limits concurrency first.
-max_runners = 8
+# Optional cap on this pool's VMs. Left out (or 0), only the host's budgets
+# limit it: as many start as fit. See "Capacity" in the README.
+# max_runners = 8
 # Booted VMs kept waiting for jobs. Skips the ~10 s boot, but each one holds
-# its memory and CPU while idle.
+# its memory and CPU while idle. Every pool's idle VMs must fit the host
+# together.
 min_idle = 0
 # Each job starts with this many GB free on / and a swapfile of this many
 # MiB, like GitHub's ubuntu-24.04 runner; these are the defaults. 0 turns
@@ -61,5 +63,7 @@ name = "kvm-ubuntu-26.04-x64"
 image = "ubuntu-26.04"
 cpu = 2
 memory_mb = 8192
-max_runners = 8
 min_idle = 0
+
+# Pools of other sizes share the host's budgets: a small job starts beside a
+# big one wherever it fits. See "Pools of several sizes" in the README.

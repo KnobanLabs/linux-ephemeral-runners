@@ -12,6 +12,21 @@
 # memory_budget_mb = 49152
 # vcpu_budget = 8
 
+# Memory charged to each VM on top of its pool's memory_mb, for its QEMU
+# process. memory_budget_mb covers both, so it's never overbooked.
+# vm_overhead_mb = 512
+
+# Any waiting VM that fits starts, oldest first, so small jobs pass a big one
+# that doesn't fit yet. Once a VM has waited this long, nothing else starts
+# until it fits. "0s" never holds. See "Capacity" in the README.
+# hold_after = "10m"
+
+# The disk, in GB of 10^9 bytes, all VMs together may grow to, each charged
+# its image's disk size (image_disk_gb, or more if the image was built
+# bigger). image_disk_gb is in GiB, so a 120 GiB disk is charged 129 GB. 0
+# doesn't count disk. Set it on a host whose disk also serves anything else.
+# disk_budget_gb = 0
+
 # Golden images (images/<name>.qcow2) and running VMs' disks (vms/<vm>/).
 # Overlays are copy-on-write: each job costs only the disk it writes.
 state_dir = "/var/lib/ephemeral-runners"
