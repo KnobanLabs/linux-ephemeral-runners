@@ -98,10 +98,8 @@ for a runner nobody serves. `ephemeral-runners check`, which `install.sh`
 runs, prints the labels GitHub holds for each pool's scale set, and which
 change on the controller's next start.
 
-A pool with no labels has its name as its only label. Workflows target
-labels, never a pool's name. This is routing, not separation: a label isn't
-a security boundary; see [Pools of several sizes](#pools-of-several-sizes),
-which is also how to run jobs of several sizes.
+For what labels route and don't separate, and how to run jobs of several
+sizes, see [Pools of several sizes](#pools-of-several-sizes).
 
 Jobs run as `runner` with passwordless sudo and Docker, in
 `/home/runner/work/<repo>/<repo>`, as on GitHub-hosted runners. `setup-*`
@@ -463,9 +461,9 @@ reserve with sudo can reach. Each VM's directory also holds its console
 log, which the controller caps at 16 MiB however much the VM prints. So
 `state_dir`'s filesystem needs that much for every VM at once, plus up to
 three images while a rebuild runs. With `disk_budget_gb` set, each VM is
-charged the most it can write, its image's disk (`image_disk_gb`, or the
-image's own size if it was built bigger), and no more VMs start than the
-budget holds. Left at 0, nothing stops VMs filling the filesystem, so
+charged the most its disk can grow to, its image's disk (`image_disk_gb`, or
+the image's own size if it was built bigger), and no more VMs start than the
+budget holds; the console log's 16 MiB isn't counted. Left at 0, nothing stops VMs filling the filesystem, so
 `check` and the controller at start warn when the most VMs the budgets
 allow, each at its image's disk, plus room to rebuild the images, is more
 than `state_dir` has free.
