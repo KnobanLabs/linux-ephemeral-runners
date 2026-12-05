@@ -86,8 +86,17 @@ flowchart TB
 ```yaml
 jobs:
   build:
-    runs-on: kvm-ubuntu-x64   # a pool name from your deployment's config
+    runs-on: kvm-ubuntu-x64   # a pool's label, or its name when it has no labels
 ```
+
+A pool with `labels` registers those labels alone: its name is then not
+one of them, so a workflow that targets a pool by its name while the pool also
+has labels must add the name to `labels`. Do that, or move such workflows
+to a label, before updating a host from a version that also registered the
+name: jobs queued under a name that stops being a label wait for a runner
+nobody serves. `ephemeral-runners check`, which `install.sh` runs, prints
+the labels GitHub holds for each pool's scale set, and which change on the
+controller's next start.
 
 To run jobs of several sizes, see [Pools of several sizes](#pools-of-several-sizes).
 
@@ -198,14 +207,18 @@ afterwards, so workflows don't change when the host or the maintainer does.
    deployments at once.
 
 7. **Verify.** Copy `examples/smoke_test.yaml` into `.github/workflows/` of a
-   **private** repo that can use the runners, and run it with your pool names:
+   **private** repo that can use the runners, and run it with what your
+   pools answer to in `runs-on`: each pool's name, or one of its labels if it
+   has any (`check` prints them):
 
    ```bash
    gh workflow run smoke_test.yaml -R <org>/<private-repo> -f pools='["<pool-1>", "<pool-2>"]'
    ```
 
    It runs 3 jobs per pool, fails if any job sees another's files, and checks
-   that jobs can reach the internet but not the host.
+   that jobs can reach the internet but not the host. A label that several
+   hosts share sends the jobs to any of them, so the test then covers that
+   size, not one host.
 
 ### Creating the GitHub App
 
@@ -522,19 +535,23 @@ jobs fill the room a big one leaves, and the hold (see
 
 One label per size, shared by every host that serves it, lets a workflow
 name a size without naming a host. A pool's `name` is its scale set's, which
-two controllers can't share, so with several hosts it includes the host:
+two controllers can't share. End each pool's name in a short random suffix
+per host, as in `acme-ubuntu-x64-small-7c1e`, not in the host's name. Names
+must be unique in a runner group, and a random suffix keeps the host's name
+out of runner names and job logs. Give pools on different hosts the same
+labels, and target the labels.
 
 ```toml
-# deployments/acme.toml on host1; host2's names end in -host2.
+# deployments/acme.toml on one host; another host's names end in, say, -3f9a.
 [[pool]]
-name = "acme-ubuntu-x64-small-host1"
+name = "acme-ubuntu-x64-small-7c1e"
 labels = ["acme-ubuntu-x64-small"]
 image = "ubuntu-24.04"
 cpu = 2
 memory_mb = 4096
 
 [[pool]]
-name = "acme-ubuntu-x64-medium-host1"
+name = "acme-ubuntu-x64-medium-7c1e"
 labels = ["acme-ubuntu-x64-medium"]
 image = "ubuntu-24.04"
 cpu = 4
@@ -542,7 +559,7 @@ memory_mb = 8192
 free_disk_gb = 32
 
 [[pool]]
-name = "acme-ubuntu-x64-large-host1"
+name = "acme-ubuntu-x64-large-7c1e"
 labels = ["acme-ubuntu-x64-large"]
 image = "ubuntu-24.04"
 cpu = 4
@@ -563,11 +580,16 @@ a job for a size that's full on one host can still go to another.
 
 **A label isn't a security boundary.** It picks a size, not who may use it.
 Every repository the runner group admits can name any of its labels in
-`runs-on`, and anyone who can register a runner in the group (with the
-GitHub App's key, say) can give it any label. Jobs that must be kept apart
-need a runner group of their own, and with it a deployment of their own.
-And as everywhere here: [never let public repositories use these
+`runs-on`, and any runner registered in the group can claim any label
+(anyone with the GitHub App's key can register one), so jobs that need
+separation use a separate runner group, and with it a deployment of their
+own. And as everywhere here: [never let public repositories use these
 runners](#security-model).
+
+When a pool has labels, the controller registers those labels alone, so the
+pool's name is not one of them. A pool with no labels has its name as its
+only label. Workflows target labels, never a pool's name. This is routing,
+not separation.
 
 ## Preloading
 

@@ -26,11 +26,13 @@ client_id = "YOUR-APP-CLIENT-ID"
 installation_id = 0
 private_key_path = "/etc/ephemeral-runners/keys/YOUR-DEPLOYMENT-NAME.pem"
 
-# Each pool is a runner scale set; its name is what workflows put in runs-on.
-# Name pools by OS and CPU architecture (and an org prefix if you like), so
-# runners on other hosts, such as ARM64 VMs on a Mac, can register alongside
-# without a clash: two controllers can't serve the same pool name in the same
-# org. Don't use GitHub-hosted labels such as ubuntu-latest.
+# Each pool is a runner scale set. Workflows put its name in runs-on, or,
+# when it has `labels = [...]`, one of those labels: the name is then not a
+# label at all. Name pools by OS and CPU architecture (and an org prefix if
+# you like), so runners on other hosts, such as ARM64 VMs on a Mac, can
+# register alongside without a clash: two controllers can't serve the same
+# pool name in the same org. Don't use GitHub-hosted labels such as
+# ubuntu-latest.
 #
 # image names a golden image in /var/lib/ephemeral-runners/images/.
 # ubuntu-<version> images are built (and rebuilt weekly) by

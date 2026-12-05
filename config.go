@@ -105,8 +105,10 @@ type AppConfig struct {
 
 // Pool is one runner scale set backed by one golden image.
 type Pool struct {
-	// Name is the scale set name, and what workflows put in runs-on.
-	Name   string   `toml:"name"`
+	// Name is the scale set name. It is also what workflows put in
+	// runs-on, but only when Labels is empty.
+	Name string `toml:"name"`
+	// Labels are what workflows put in runs-on, in place of Name.
 	Labels []string `toml:"labels"`
 	// Image names a golden image: state_dir/images/<image>.qcow2. Images
 	// named ubuntu-<version> are built by `ephemeral-runners build-image`.
@@ -362,6 +364,15 @@ func (d *Deployment) Validate() error {
 			errs = append(errs, fmt.Errorf("pool %q: duplicate name", p.Name))
 		}
 		seen[p.Name] = true
+		// With labels, they are all a workflow can name the pool by, so each
+		// must be usable.
+		for i, l := range p.Labels {
+			if l == "" || strings.TrimSpace(l) != l {
+				errs = append(errs, fmt.Errorf("pool %q: label %q must be non-empty, with no leading or trailing spaces", p.Name, l))
+			} else if slices.ContainsFunc(p.Labels[:i], func(o string) bool { return strings.EqualFold(o, l) }) {
+				errs = append(errs, fmt.Errorf("pool %q: duplicate label %q", p.Name, l))
+			}
+		}
 		if p.CPU <= 0 || p.MemoryMB <= 0 {
 			errs = append(errs, fmt.Errorf("pool %q: cpu and memory_mb must be positive", p.Name))
 		}
