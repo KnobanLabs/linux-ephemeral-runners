@@ -171,7 +171,9 @@ func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner)
 	}
 	defer console.Close()
 	ready := make(chan struct{})
-	out := &watchWriter{w: console, needle: []byte("Listening for Jobs"), found: ready}
+	// The job writes this console, so it is capped; image builds, which are
+	// the host's own, keep theirs whole.
+	out := &watchWriter{w: console, needle: []byte("Listening for Jobs"), found: ready, limit: consoleLogMax, log: log}
 	vm, err = c.qemu.Start(VMSpec{
 		Name:      r.name,
 		Disk:      disk,
@@ -233,13 +235,29 @@ func jitDisk(jit, settings string) []byte {
 	return data
 }
 
+// consoleLogMax caps a job VM's console log, which lives on the host's disk
+// beside the VM's own disk but isn't part of it.
+const consoleLogMax = 16 << 20
+
+// consoleLogCapped ends a console log that reached its cap.
+const consoleLogCapped = "\n[console log capped at 16 MiB; later output dropped]\n"
+
 // watchWriter copies to w and closes found the first time needle appears.
+// With limit set, it writes at most limit bytes to w, the last of them
+// consoleLogCapped, and drops the rest; it still watches for needle in all
+// of it, and never makes the writer wait or fail for what it drops.
 type watchWriter struct {
 	w      io.Writer
 	needle []byte
 	found  chan struct{}
 	tail   []byte
 	seen   bool
+
+	limit   int
+	written int
+	capped  bool
+	// log hears once that the limit was reached.
+	log *slog.Logger
 }
 
 func (w *watchWriter) Write(p []byte) (int, error) {
@@ -254,7 +272,31 @@ func (w *watchWriter) Write(p []byte) (int, error) {
 			w.tail = append([]byte(nil), buf[max(0, len(buf)-len(w.needle)):]...)
 		}
 	}
-	return w.w.Write(p)
+	if w.limit == 0 {
+		return w.w.Write(p)
+	}
+	if w.capped {
+		return len(p), nil
+	}
+	room := max(0, w.limit-len(consoleLogCapped)-w.written)
+	if len(p) <= room {
+		n, err := w.w.Write(p)
+		w.written += n
+		return n, err
+	}
+	w.capped = true
+	n, err := w.w.Write(p[:room])
+	w.written += n
+	if err == nil {
+		var m int
+		m, err = io.WriteString(w.w, consoleLogCapped)
+		w.written += m
+	}
+	w.log.Warn("The VM's console log reached its cap; later output is dropped", slog.Int("capBytes", w.limit), slog.Any("error", err))
+	if err != nil {
+		return n, err
+	}
+	return len(p), nil
 }
 
 func logTail(path string) string {
