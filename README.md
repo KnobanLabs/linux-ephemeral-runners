@@ -418,8 +418,13 @@ when none would, its next job, which waits on the host for room (and is the
 one a hold is for). GitHub keeps the rest in its queue, where another host
 serving the same label can take them. It hears the new figure with the
 pool's next poll, so a burst can still hand a host a few jobs more than fit;
-they wait their turn. A pool's `max_runners` is an optional cap on top:
-left out, or 0, only the budgets limit it.
+they wait their turn. While a job waits on the host, GitHub may take it back
+and assign it again a moment later (it does so a few minutes in when no
+runner has come); its VM keeps its place, and the time it has waited,
+through that. Runners a pool has more of than jobs go once its demand has
+been lower for a minute, at the pool's next poll after that (up to about two
+minutes in all). A pool's `max_runners` is an optional cap on top: left
+out, or 0, only the budgets limit it.
 
 **What's refused.** `ephemeral-runners check`, and the controller at start,
 print the budgets, the hold, and how many VMs of each pool fit at once on an
