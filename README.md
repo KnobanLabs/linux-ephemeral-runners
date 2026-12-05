@@ -273,9 +273,14 @@ sudo ./scripts/install.sh path/to/acme.toml   # adds acme; deployments already i
 ```
 
 - **Shared:** the memory and vCPU budgets and the golden images.
-- **Separate:** GitHub App, key, pools and `job_timeout`. VM and runner names
-  include the deployment (`eph-acme-kvm-ubuntu-x64-1a2b3c4d`), so each org only
-  ever sees its own runners.
+- **Separate:** GitHub App, key, pools and `job_timeout`. Each org only ever
+  sees its own runners. A VM and its directory are named after the deployment,
+  pool and a random suffix (`eph-acme-kvm-ubuntu-x64-1a2b3c4d`); its runner
+  registers on GitHub without the prefix and deployment
+  (`kvm-ubuntu-x64-1a2b3c4d`), which keeps runner names within GitHub's
+  limit, presumed to be 64 characters like those of its hosted runners. So a
+  pool's name may be at most 55 characters: `check` and `validate-config`
+  refuse a longer one.
 - **Removing one** stops serving it and deletes its scale sets from GitHub:
 
   ```bash
