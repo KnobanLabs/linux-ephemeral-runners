@@ -41,6 +41,15 @@ type HostConfig struct {
 	// twice the host's physical cores: VMs rarely keep every vCPU busy,
 	// but beyond that jobs slow each other down more than they gain.
 	VCPUBudget int `toml:"vcpu_budget"`
+	// VMOverheadMB is memory charged to each VM on top of its pool's
+	// memory_mb, for its QEMU process.
+	VMOverheadMB int `toml:"vm_overhead_mb"`
+	// HoldAfter is how long a VM may wait for room before the host stops
+	// starting others until it fits. 0 never holds.
+	HoldAfter Duration `toml:"hold_after"`
+	// DiskBudgetGB is the disk, in GB of 10^9 bytes, all VMs together may
+	// grow to, each charged its image's disk. 0 doesn't count disk.
+	DiskBudgetGB int `toml:"disk_budget_gb"`
 
 	// StateDir holds golden images (images/<name>.qcow2) and each running
 	// VM's overlay disk (vms/<vm>/).
@@ -106,8 +115,8 @@ type Pool struct {
 	Image    string `toml:"image"`
 	CPU      int    `toml:"cpu"`
 	MemoryMB int    `toml:"memory_mb"`
-	// MaxRunners is an upper bound; the host budget usually limits
-	// concurrency first.
+	// MaxRunners caps the pool's VMs. 0 means no cap but the host's
+	// budgets.
 	MaxRunners int `toml:"max_runners"`
 	// MinIdle keeps this many booted runners waiting for jobs. Each one
 	// holds its memory and CPU while idle.
@@ -157,6 +166,8 @@ const defaultConfigDir = "/etc/ephemeral-runners"
 func defaultHost() HostConfig {
 	return HostConfig{
 		HostReservedMB: 8 * 1024,
+		VMOverheadMB:   512,
+		HoldAfter:      Duration{10 * time.Minute},
 		StateDir:       "/var/lib/ephemeral-runners",
 		QEMU:           "qemu-system-x86_64",
 		ImageDiskGB:    80,
@@ -289,8 +300,11 @@ func poolDefaults(data string, pools []Pool) error {
 func (c *Config) Validate() error {
 	h := c.Host
 	var errs []error
-	if h.MemoryBudgetMB < 0 || h.VCPUBudget < 0 || h.HostReservedMB < 0 {
-		errs = append(errs, errors.New("memory_budget_mb, vcpu_budget and host_reserved_mb must not be negative"))
+	if h.MemoryBudgetMB < 0 || h.VCPUBudget < 0 || h.HostReservedMB < 0 || h.VMOverheadMB < 0 || h.DiskBudgetGB < 0 {
+		errs = append(errs, errors.New("memory_budget_mb, vcpu_budget, host_reserved_mb, vm_overhead_mb and disk_budget_gb must not be negative"))
+	}
+	if h.HoldAfter.Duration < 0 {
+		errs = append(errs, errors.New(`hold_after must not be negative ("0s" never holds)`))
 	}
 	if strings.ContainsAny(h.VMPrefix, " -/") || h.VMPrefix == "" {
 		errs = append(errs, errors.New("vm_prefix must be non-empty and contain no spaces, dashes or slashes"))
@@ -350,6 +364,9 @@ func (d *Deployment) Validate() error {
 			errs = append(errs, fmt.Errorf("pool %q: duplicate name", p.Name))
 		}
 		seen[p.Name] = true
+		if n := runnerNameLen(p.Name); p.Name != "" && n > maxRunnerName {
+			errs = append(errs, fmt.Errorf("pool %q: its runners' names would be %d characters (the name plus 9), past the %d GitHub is taken to allow", p.Name, n, maxRunnerName))
+		}
 		// With labels, they are all a workflow can name the pool by, so each
 		// must be usable.
 		for i, l := range p.Labels {
@@ -359,10 +376,13 @@ func (d *Deployment) Validate() error {
 				errs = append(errs, fmt.Errorf("pool %q: duplicate label %q", p.Name, l))
 			}
 		}
-		if p.CPU <= 0 || p.MemoryMB <= 0 || p.MaxRunners <= 0 {
-			errs = append(errs, fmt.Errorf("pool %q: cpu, memory_mb and max_runners must be positive", p.Name))
+		if p.CPU <= 0 || p.MemoryMB <= 0 {
+			errs = append(errs, fmt.Errorf("pool %q: cpu and memory_mb must be positive", p.Name))
 		}
-		if p.MinIdle < 0 || p.MinIdle > p.MaxRunners {
+		if p.MaxRunners < 0 {
+			errs = append(errs, fmt.Errorf("pool %q: max_runners must not be negative (0 or unset: no cap)", p.Name))
+		}
+		if p.MinIdle < 0 || (p.MaxRunners > 0 && p.MinIdle > p.MaxRunners) {
 			errs = append(errs, fmt.Errorf("pool %q: min_idle must be between 0 and max_runners", p.Name))
 		}
 		if p.FreeDiskGB < 0 || p.SwapMB < 0 {
@@ -433,12 +453,35 @@ func isDefaultGroup(name string) bool {
 type HostBudget struct {
 	MemoryMB int
 	VCPUs    int
+	// DiskBytes is 0 when disk isn't counted.
+	DiskBytes int64
+}
+
+func (b HostBudget) total() Demand {
+	return Demand{MemoryMB: b.MemoryMB, CPU: b.VCPUs, DiskBytes: b.DiskBytes}
+}
+
+// Demand is what one VM of pool p takes from the budgets. imageBytes is its
+// golden image's disk size, or 0 if unknown: the disk charge is the larger
+// of that and image_disk_gb, the most the VM's disk can grow to.
+func (h HostConfig) Demand(p Pool, imageBytes int64) Demand {
+	d := Demand{MemoryMB: p.MemoryMB + h.VMOverheadMB, CPU: p.CPU}
+	if h.DiskBudgetGB > 0 {
+		d.DiskBytes = h.diskCharge(imageBytes)
+	}
+	return d
+}
+
+func (h HostConfig) diskCharge(imageBytes int64) int64 {
+	return max(int64(h.ImageDiskGB)<<30, imageBytes)
 }
 
 // ResolveBudget fills in budgets left at 0 from this machine's hardware,
-// and checks that every pool's VM fits.
-func (c *Config) ResolveBudget() (HostBudget, error) {
-	b := HostBudget{MemoryMB: c.Host.MemoryBudgetMB, VCPUs: c.Host.VCPUBudget}
+// and checks that one VM of every pool fits an empty host on every budget,
+// and that every pool's min_idle VMs fit it together. imageBytes gives
+// golden images' disk sizes by name, where known.
+func (c *Config) ResolveBudget(imageBytes map[string]int64) (HostBudget, error) {
+	b := HostBudget{MemoryMB: c.Host.MemoryBudgetMB, VCPUs: c.Host.VCPUBudget, DiskBytes: int64(c.Host.DiskBudgetGB) * 1_000_000_000}
 	if b.MemoryMB == 0 {
 		totalMB, err := memTotalMB("/proc/meminfo")
 		if err != nil {
@@ -453,12 +496,37 @@ func (c *Config) ResolveBudget() (HostBudget, error) {
 		}
 		b.VCPUs = cores * 2
 	}
+	total, countDisk := b.total(), b.DiskBytes > 0
+	type poolNeed struct {
+		name       string
+		need, idle Demand
+	}
+	var pools []poolNeed
 	var errs []error
+	var idle Demand
 	for _, d := range c.Deployments {
 		for _, p := range d.Pools {
-			if p.MemoryMB > b.MemoryMB || p.CPU > b.VCPUs {
-				errs = append(errs, fmt.Errorf("%s/%s: one VM (%d MB, %d vCPU) doesn't fit the budget (%d MB, %d vCPU)",
-					d.Name, p.Name, p.MemoryMB, p.CPU, b.MemoryMB, b.VCPUs))
+			pn := poolNeed{name: d.Name + "/" + p.Name, need: c.Host.Demand(p, imageBytes[p.Image])}
+			if total.count(pn.need, countDisk) < 1 {
+				errs = append(errs, fmt.Errorf("%s: one VM (%s, vm_overhead_mb included) doesn't fit the budget (%s)",
+					pn.name, pn.need, total))
+			}
+			for range p.MinIdle {
+				pn.idle = pn.idle.plus(pn.need)
+			}
+			idle = idle.plus(pn.idle)
+			pools = append(pools, pn)
+		}
+	}
+	// Idle VMs are kept whatever else waits, even a hold, so they must fit
+	// at once and leave room for one VM of every other pool.
+	if idle.MemoryMB > total.MemoryMB || idle.CPU > total.CPU || (countDisk && idle.DiskBytes > total.DiskBytes) {
+		errs = append(errs, fmt.Errorf("every pool's min_idle VMs together (%s) don't fit the budget (%s)", idle, total))
+	} else if len(errs) == 0 {
+		for _, pn := range pools {
+			if room := total.minus(idle.minus(pn.idle)); room.count(pn.need, countDisk) < 1 {
+				errs = append(errs, fmt.Errorf("%s: one VM (%s) doesn't fit beside the other pools' min_idle VMs (%s of the budget's %s)",
+					pn.name, pn.need, idle.minus(pn.idle), total))
 			}
 		}
 	}

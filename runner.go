@@ -30,9 +30,13 @@ func (s runnerState) String() string {
 
 // runner is one VM serving exactly one job.
 type runner struct {
+	// name is the runner's name on GitHub, vm its VM's and directory's.
 	name     string
+	vm       string
 	cancel   context.CancelFunc
 	finished chan struct{} // closed once the VM is gone
+	// request is the VM's place in the host's queue.
+	request *hostRequest
 
 	mu        sync.Mutex
 	state     runnerState
@@ -76,7 +80,7 @@ const (
 // runVM takes a runner from capacity to teardown. It never returns until the
 // VM is deleted and its registration is gone.
 func (c *poolController) runVM(ctx context.Context, r *runner) {
-	log := c.log.With(slog.String("runner", r.name))
+	log := c.log.With(slog.String("runner", r.name), slog.String("vm", r.vm))
 	defer close(r.finished)
 
 	err := c.serve(ctx, log, r)
@@ -104,11 +108,16 @@ func (c *poolController) runVM(ctx context.Context, r *runner) {
 }
 
 func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner) error {
-	lease, err := c.host.Acquire(ctx, c.pool.MemoryMB, c.pool.CPU)
+	lease, err := c.host.Wait(ctx, r.request)
 	if err != nil {
 		return err
 	}
 	defer c.host.Release(lease)
+	// A rebuild while this VM waited can have grown the image past what it
+	// was charged; it then goes back for the next poll to charge afresh.
+	if need := c.demand(ctx); need.DiskBytes > lease.need.DiskBytes {
+		return fmt.Errorf("the image's disk grew to %s while this VM waited, past the %s it was charged", need, lease.need)
+	}
 
 	// Everything below runs on cleanup even if ctx is canceled.
 	cleanupCtx := func() (context.Context, context.CancelFunc) {
@@ -117,7 +126,7 @@ func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner)
 
 	log.Info("Creating VM", slog.String("image", c.pool.Image))
 	start := time.Now()
-	dir := filepath.Join(c.vmsDir, r.name)
+	dir := filepath.Join(c.vmsDir, r.vm)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("create VM directory: %w", err)
 	}
@@ -175,7 +184,7 @@ func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner)
 	// the host's own, keep theirs whole.
 	out := &watchWriter{w: console, needle: []byte("Listening for Jobs"), found: ready, limit: consoleLogMax, log: log}
 	vm, err = c.qemu.Start(VMSpec{
-		Name:      r.name,
+		Name:      r.vm,
 		Disk:      disk,
 		Backing:   c.image,
 		CPU:       c.pool.CPU,
