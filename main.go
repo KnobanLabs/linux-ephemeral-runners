@@ -189,12 +189,23 @@ func runnerGroupID(ctx context.Context, client *scaleset.Client, name string) (i
 	return group.ID, nil
 }
 
-func logBudget(log *slog.Logger, cfg *Config, b HostBudget) {
+// logBudget says what the host may give VMs, how it admits them, and how
+// many of each pool's VMs fit at once on an empty host.
+func logBudget(log *slog.Logger, cfg *Config, b HostBudget, imageBytes map[string]int64) {
 	names := make([]string, len(cfg.Deployments))
 	for i, d := range cfg.Deployments {
 		names[i] = d.Name
 	}
-	log.Info("Host budget", slog.Int("memoryMB", b.MemoryMB), slog.Int("vcpus", b.VCPUs), slog.Any("deployments", names))
+	log.Info("Host budget", slog.Int("memoryMB", b.MemoryMB), slog.Int("vcpus", b.VCPUs),
+		slog.Int("diskBudgetGB", cfg.Host.DiskBudgetGB), slog.Any("deployments", names))
+	log.Info("Admission", slog.Int("vmOverheadMB", cfg.Host.VMOverheadMB), slog.Duration("holdAfter", cfg.Host.HoldAfter.Duration))
+	for _, d := range cfg.Deployments {
+		for _, p := range d.Pools {
+			need := cfg.Host.Demand(p, imageBytes[p.Image])
+			log.Info("Pool", slog.String("deployment", d.Name), slog.String("pool", p.Name), slog.String("vm", need.String()),
+				slog.Int("fitAtOnce", b.total().count(need, b.DiskBytes > 0)), slog.Int("maxRunners", p.MaxRunners))
+		}
+	}
 }
 
 func run(ctx context.Context, cfg *Config, log *slog.Logger) error {
@@ -219,12 +230,14 @@ func run(ctx context.Context, cfg *Config, log *slog.Logger) error {
 		return fmt.Errorf("clean up leftover VMs: %w", err)
 	}
 
-	budget, err := cfg.ResolveBudget()
+	sizes := imageSizes(ctx, log, cfg, qemu)
+	budget, err := cfg.ResolveBudget(sizes)
 	if err != nil {
 		return err
 	}
-	logBudget(log, cfg, budget)
-	host := NewHost(budget.MemoryMB, budget.VCPUs)
+	logBudget(log, cfg, budget, sizes)
+	checkDiskBound(log, cfg, budget, sizes)
+	host := NewHost(budget, cfg.Host.HoldAfter.Duration, log)
 	// Runners get their own context so shutdown can drain them after the
 	// listeners have stopped taking new jobs.
 	runnersCtx, stopRunners := context.WithCancel(context.WithoutCancel(ctx))
@@ -252,6 +265,8 @@ func run(ctx context.Context, cfg *Config, log *slog.Logger) error {
 				owner:       hostname() + "/" + d.Name + "/" + pool.Name,
 				image:       cfg.Host.ImagePath(pool.Image),
 				vmsDir:      cfg.Host.VMsDir(),
+				key:         d.Name + "/" + pool.Name,
+				hostConfig:  cfg.Host,
 				client:      client,
 				scaleSet:    ss,
 				host:        host,
@@ -300,15 +315,17 @@ func check(ctx context.Context, cfg *Config, log *slog.Logger) error {
 		return err
 	}
 	log.Info("VMs run under a user of their own, which can use KVM and can't read the config or keys")
-	budget, err := cfg.ResolveBudget()
+	sizes := imageSizes(ctx, log, cfg, qemu)
+	budget, err := cfg.ResolveBudget(sizes)
 	if err != nil {
 		return err
 	}
-	logBudget(log, cfg, budget)
+	logBudget(log, cfg, budget, sizes)
 	if err := checkImages(cfg); err != nil {
 		return err
 	}
 	log.Info("QEMU and images present", slog.Any("images", cfg.Images()))
+	checkDiskBound(log, cfg, budget, sizes)
 	// Image builds read preload.toml; the controller never does.
 	preload, err := LoadPreload(cfg.Dir)
 	if err != nil {

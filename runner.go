@@ -33,6 +33,8 @@ type runner struct {
 	name     string
 	cancel   context.CancelFunc
 	finished chan struct{} // closed once the VM is gone
+	// request is the VM's place in the host's queue.
+	request *hostRequest
 
 	mu        sync.Mutex
 	state     runnerState
@@ -104,11 +106,16 @@ func (c *poolController) runVM(ctx context.Context, r *runner) {
 }
 
 func (c *poolController) serve(ctx context.Context, log *slog.Logger, r *runner) error {
-	lease, err := c.host.Acquire(ctx, c.pool.MemoryMB, c.pool.CPU)
+	lease, err := c.host.Wait(ctx, r.request)
 	if err != nil {
 		return err
 	}
 	defer c.host.Release(lease)
+	// A rebuild while this VM waited can have grown the image past what it
+	// was charged; it then goes back for the next poll to charge afresh.
+	if need := c.demand(ctx); need.DiskBytes > lease.need.DiskBytes {
+		return fmt.Errorf("the image's disk grew to %s while this VM waited, past the %s it was charged", need, lease.need)
+	}
 
 	// Everything below runs on cleanup even if ctx is canceled.
 	cleanupCtx := func() (context.Context, context.CancelFunc) {

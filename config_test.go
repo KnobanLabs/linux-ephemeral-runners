@@ -81,7 +81,7 @@ state_dir = "/srv/runners"
 	if got := cfg.Images(); !slices.Equal(got, []string{"ubuntu-24.04", "ubuntu-26.04"}) {
 		t.Fatalf("Images = %v", got)
 	}
-	b, err := cfg.ResolveBudget()
+	b, err := cfg.ResolveBudget(nil)
 	if err != nil || b.MemoryMB != 49152 || b.VCPUs != 8 {
 		t.Fatalf("budget = %+v, %v", b, err)
 	}
@@ -119,7 +119,7 @@ func TestBudgetMustFitEveryPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cfg.ResolveBudget(); err == nil || !strings.Contains(err.Error(), "acme/ubuntu-x64") {
+	if _, err := cfg.ResolveBudget(nil); err == nil || !strings.Contains(err.Error(), "acme/ubuntu-x64") {
 		t.Fatalf("expected the 16 GB pool not to fit, got %v", err)
 	}
 }

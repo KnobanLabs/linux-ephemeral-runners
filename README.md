@@ -34,7 +34,7 @@ flowchart TB
 
     subgraph host["Your Linux host"]
         listen["ephemeral-runners<br/>one listener per pool,<br/>long-polling for jobs"]
-        budget[("Shared capacity<br/>memory · vCPUs")]
+        budget[("Shared capacity<br/>memory · vCPUs · disk")]
 
         subgraph job["For each job: a fresh VM"]
             direction LR
@@ -72,8 +72,11 @@ flowchart TB
 - **Teardown:** a VM is destroyed when GitHub reports its job finished, when
   the VM powers off, or after `job_timeout`, whichever comes first. VMs left
   over from a crash or power loss are deleted on the next start.
-- **Capacity:** pools draw from one memory budget and one vCPU budget,
-  granted first come, first served, so a big VM isn't starved by small ones.
+- **Capacity:** pools draw from one memory budget and one vCPU budget (and a
+  disk budget, if you set one). Any waiting VM that fits starts, so small
+  jobs pass a big one; one that has waited too long holds the host until it
+  fits, so a big VM isn't starved by small ones. Each pool asks GitHub only
+  for the jobs it can start. See [Capacity](#capacity).
 - **Isolation:** VMs use QEMU's user-mode networking, so they share no network
   with the host or each other, and a firewall limits what they can reach to
   the internet. See the [security model](#security-model).
@@ -85,6 +88,8 @@ jobs:
   build:
     runs-on: kvm-ubuntu-x64   # a pool name from your deployment's config
 ```
+
+To run jobs of several sizes, see [Pools of several sizes](#pools-of-several-sizes).
 
 Jobs run as `runner` with passwordless sudo and Docker, in
 `/home/runner/work/<repo>/<repo>`, as on GitHub-hosted runners. `setup-*`
@@ -367,21 +372,58 @@ controller's.
 
 ## Capacity
 
-Left unset, the budgets come from the host's hardware: memory is total RAM
-minus `host_reserved_mb` (8 GB by default), vCPUs are 2 × physical cores. On
-a host that also runs other services, set both in `host.toml`.
-`ephemeral-runners check` prints the budget in use.
+Every pool on a host draws from the same budgets, set in `host.toml`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `memory_budget_mb` | RAM minus `host_reserved_mb` (8 GB) | memory all VMs together may have, each VM's overhead included |
+| `vcpu_budget` | 2 × physical cores | vCPUs all VMs together may have |
+| `vm_overhead_mb` | 512 | memory charged to each VM on top of its pool's `memory_mb`, for its QEMU process |
+| `disk_budget_gb` | 0, not counted | GB (10^9 bytes) all VMs' disks together may grow to, each charged its image's disk size |
+| `hold_after` | `"10m"` | how long a VM may wait for room before nothing else starts until it fits; `"0s"` never holds |
+
+On a host that also runs other services, set the memory and vCPU budgets,
+so jobs can't crowd them out, and **set `disk_budget_gb` on any host whose
+disk also serves anything else**.
+
+**How VMs start.** Any waiting VM that fits starts, oldest first, so a
+small job starts beside a big one that is still waiting for room. Once a VM
+has waited `hold_after` without fitting, nothing else starts until it does:
+the jobs already running end and leave it their room, so it waits at most
+about `hold_after` plus the longest of them. One VM holds the host at a time,
+the oldest. The log says `Holding for <deployment>/<pool> since <time>` and,
+once it starts, `Hold released after <duration>`.
+
+**What each pool asks GitHub for.** Each pool tells GitHub how many of its
+jobs it can take: the VMs it has, plus as many more as would start now, or,
+when none would, its next job, which waits on the host for room (and is the
+one a hold is for). GitHub keeps the rest in its queue, where another host
+serving the same label can take them. It hears the new figure with the
+pool's next poll, so a burst can still hand a host a few jobs more than fit;
+they wait their turn. A pool's `max_runners` is an optional cap on top:
+left out, or 0, only the budgets limit it.
+
+**What's refused.** `ephemeral-runners check`, and the controller at start,
+print the budgets, the hold, and how many VMs of each pool fit at once on an
+empty host. They refuse a pool whose one VM can't fit an empty host on any
+budget the host counts (its `memory_mb` plus `vm_overhead_mb`, its `cpu`,
+and its disk when `disk_budget_gb` is set), and `min_idle` VMs that don't
+all fit at once or leave no room for one VM of each other pool (idle VMs
+stay through a hold, so that VM could otherwise never start). If a rebuild makes an image's disk bigger than
+`disk_budget_gb`, its pool takes no jobs and logs an error until the image
+or the budget changes; the other pools carry on.
 
 Memory is the budget to be careful with: VMs get what they're given, and a
-host that runs out starts killing processes. vCPUs can safely exceed the
+host that runs out starts killing processes. The budget counts each VM's
+`memory_mb` and its `vm_overhead_mb`, so set it below the RAM by what the
+host's own services and an image build need. vCPUs can safely exceed the
 host's threads, because CI is bursty (downloads, image pulls, waiting on
 tests); when jobs do saturate the CPU they share it, and the VMs' slice's
 `CPUWeight=50` makes them yield to the host's own services, which get twice
 their share. If memory does run out, `OOMScoreAdjust=500` makes the kernel
 kill a job's VM before anything else; to stop VMs before the host is short at
 all, cap the VMs' slice a little above the budget plus an image build's
-8 GB, since builds' VMs run in it too (each VM's QEMU process needs a few
-hundred MB on top of its memory):
+8 GB, since builds' VMs run in it too:
 
 ```bash
 sudo systemctl set-property system-ephemeralrunners.slice MemoryMax=124G
@@ -396,12 +438,16 @@ example): at most `free_disk_gb`, `swap_mb` and the image's used space
 together, and never more than `image_disk_gb`, which a job that removes its
 reserve with sudo can reach. So `state_dir`'s filesystem
 needs that much for every VM at once, plus up to three images while a
-rebuild runs.
+rebuild runs. With `disk_budget_gb` set, each VM is charged the most it can
+write, its image's disk (`image_disk_gb`, or the image's own size if it was
+built bigger), and no more VMs start than the budget holds. Left at 0,
+nothing stops VMs filling the filesystem, so `check` and the controller at
+start warn when the most VMs the budgets allow, each at its image's disk,
+plus room to rebuild the images, is more than `state_dir` has free.
 
-A pool's `max_runners` is an upper bound on top of the budgets, and jobs
-beyond what fits wait in GitHub's queue. Image builds (weekly, about 4 vCPUs
-and 8 GB for a quarter of an hour or more) run outside the budget: their
-downloads and conversions at low priority, and their VM with the job VMs.
+Image builds (weekly, about 4 vCPUs and 8 GB for a quarter of an hour or
+more) run outside the budgets: their downloads and conversions at low
+priority, and their VM with the job VMs.
 
 ### Sizing pools like GitHub-hosted runners
 
@@ -463,6 +509,63 @@ rebuild for it. It also warns about an image whose disk is smaller than
 `image_disk_gb`, which a rebuild changes. A job with sudo could still remove
 the reserve, as it could free space on GitHub's runner: it's there to make
 jobs alike, not to confine them.
+
+## Pools of several sizes
+
+Jobs differ: a lint step needs 2 vCPUs and a few GB, a browser suite or a
+cluster in Docker much more. Give each size a pool of its own, and each job
+the smallest that suits it. The pools share the host's budgets, so small
+jobs fill the room a big one leaves, and the hold (see
+[Capacity](#capacity)) makes sure a big one still gets its turn.
+
+One label per size, shared by every host that serves it, lets a workflow
+name a size without naming a host. A pool's `name` is its scale set's, which
+two controllers can't share, so with several hosts it includes the host:
+
+```toml
+# deployments/acme.toml on host1; host2's names end in -host2.
+[[pool]]
+name = "acme-ubuntu-x64-small-host1"
+labels = ["acme-ubuntu-x64-small"]
+image = "ubuntu-24.04"
+cpu = 2
+memory_mb = 4096
+
+[[pool]]
+name = "acme-ubuntu-x64-medium-host1"
+labels = ["acme-ubuntu-x64-medium"]
+image = "ubuntu-24.04"
+cpu = 4
+memory_mb = 8192
+free_disk_gb = 32
+
+[[pool]]
+name = "acme-ubuntu-x64-large-host1"
+labels = ["acme-ubuntu-x64-large"]
+image = "ubuntu-24.04"
+cpu = 4
+memory_mb = 16384
+free_disk_gb = 90   # needs image_disk_gb = 120; see "Sizing pools like GitHub-hosted runners"
+```
+
+```yaml
+jobs:
+  lint:
+    runs-on: acme-ubuntu-x64-small
+  e2e:
+    runs-on: acme-ubuntu-x64-large
+```
+
+Each pool asks GitHub only for the jobs it can start, plus its next one, so
+a job for a size that's full on one host can still go to another.
+
+**A label isn't a security boundary.** It picks a size, not who may use it.
+Every repository the runner group admits can name any of its labels in
+`runs-on`, and anyone who can register a runner in the group (with the
+GitHub App's key, say) can give it any label. Jobs that must be kept apart
+need a runner group of their own, and with it a deployment of their own.
+And as everywhere here: [never let public repositories use these
+runners](#security-model).
 
 ## Preloading
 
