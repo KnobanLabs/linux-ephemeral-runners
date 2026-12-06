@@ -121,8 +121,10 @@ by the controller, which no longer knows of it: delete its scale set with
 
 A start that would re-create a set is refused while GitHub counts busy
 runners or running jobs on it (exit 1, retried); within an hour of the
-pool's last re-create (exit 3, held until the hour is up or you remove
-`state_dir/recreated/<deployment>-<pool>.record`); or after GitHub didn't
+pool's last re-create, or attempt at one, even if its delete failed (exit 3,
+held until the hour is up or you remove
+`state_dir/recreated/<deployment>-<pool>.record`, the pool's name
+lower-cased; the error gives the path); or after GitHub didn't
 keep its labels (exit 3, held until the pool's labels change or you remove
 its `.blocked` record there). After exit 3 systemd doesn't restart the
 controller: start it yourself. `ephemeral-runners check` shows each pool's

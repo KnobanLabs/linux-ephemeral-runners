@@ -172,6 +172,9 @@ func TestRecreateRecordedBeforeDelete(t *testing.T) {
 // A record that can't be written means no delete: nothing would hold the
 // next start.
 func TestRecreateRecordUnwritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
 	guard := testGuard(t)
 	if err := os.Chmod(guard.dir, 0o500); err != nil { // readable, not writable
 		t.Fatal(err)
