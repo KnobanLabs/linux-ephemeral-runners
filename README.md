@@ -97,7 +97,11 @@ registered the name: jobs queued under a name that stops being a label wait
 for a runner nobody serves. `ephemeral-runners check`, which `install.sh`
 runs, prints the labels GitHub holds for each pool's scale set; for one
 whose labels differ from the config's it says "labels differ: the set will
-be re-created at the next start".
+be re-created at the next start". For a set that exists it also prints the
+busy runners, running jobs and assigned jobs GitHub counts on it
+(`busyRunners=… runningJobs=… assignedJobs=…`), or `statistics=none` if the
+lookup gave none, in which case a re-create can't tell whether the set is in
+use.
 
 GitHub keeps a scale set's labels as they were created: it accepts an update
 of them and changes nothing. So when a pool's labels change, the

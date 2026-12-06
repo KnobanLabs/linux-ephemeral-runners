@@ -368,18 +368,25 @@ func check(ctx context.Context, cfg *Config, log *slog.Logger) error {
 // scaleSetState is what check says of pool p's scale set ss, nil if it
 // doesn't exist yet. The labels GitHub holds are what runs-on can name; the
 // controller makes them the config's at its next start by re-creating the
-// set (ensureScaleSet).
+// set (ensureScaleSet). The statistics are what that re-create checks for
+// runners and jobs on the set, shown so a host can confirm GitHub gives them.
 func scaleSetState(ss *scaleset.RunnerScaleSet, p Pool) []any {
 	want := labelNames(scaleSetLabels(p))
+	var attrs []any
 	switch {
 	case ss == nil:
 		return []any{slog.String("state", "will be created on first run"), slog.Any("configLabels", want)}
 	case !sameLabels(ss.Labels, scaleSetLabels(p)):
-		return []any{slog.String("state", "labels differ: the set will be re-created at the next start"), slog.Int("id", ss.ID),
+		attrs = []any{slog.String("state", "labels differ: the set will be re-created at the next start"), slog.Int("id", ss.ID),
 			slog.Any("labels", labelNames(ss.Labels)), slog.Any("configLabels", want)}
 	default:
-		return []any{slog.String("state", "exists"), slog.Int("id", ss.ID), slog.Any("labels", labelNames(ss.Labels))}
+		attrs = []any{slog.String("state", "exists"), slog.Int("id", ss.ID), slog.Any("labels", labelNames(ss.Labels))}
 	}
+	if st := ss.Statistics; st != nil {
+		return append(attrs, slog.Int("busyRunners", st.TotalBusyRunners), slog.Int("runningJobs", st.TotalRunningJobs),
+			slog.Int("assignedJobs", st.TotalAssignedJobs))
+	}
+	return append(attrs, slog.String("statistics", "none"))
 }
 
 func cleanup(ctx context.Context, cfg *Config, log *slog.Logger) error {
