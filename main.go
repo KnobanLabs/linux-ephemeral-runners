@@ -130,7 +130,7 @@ func main() {
 	}
 	if err != nil {
 		log.Error("Exiting", slog.Any("error", err))
-		if errors.Is(err, errLabelsNotKept) {
+		if errors.Is(err, errLabelsNotKept) || errors.Is(err, errRecreateHeld) {
 			os.Exit(exitLabelsNotKept)
 		}
 		os.Exit(1)
@@ -255,7 +255,7 @@ func run(ctx context.Context, cfg *Config, log *slog.Logger) error {
 			return fmt.Errorf("deployment %q: %w", d.Name, err)
 		}
 		for _, pool := range d.Pools {
-			ss, err := ensureScaleSet(ctx, client, log.With(slog.String("deployment", d.Name)), groupID, pool)
+			ss, err := ensureScaleSet(ctx, client, log.With(slog.String("deployment", d.Name)), cfg.Host.recreateGuard(d.Name), groupID, pool)
 			if err != nil {
 				return fmt.Errorf("deployment %q: %w", d.Name, err)
 			}
@@ -357,6 +357,7 @@ func check(ctx context.Context, cfg *Config, log *slog.Logger) error {
 				return fmt.Errorf("deployment %q: GitHub API check failed: %w", d.Name, err)
 			}
 			attrs := append([]any{slog.String("deployment", d.Name), slog.String("name", p.Name)}, scaleSetState(ss, p)...)
+			attrs = append(attrs, cfg.Host.recreateGuard(d.Name).state(p.Name)...)
 			log.Info("Scale set", attrs...)
 		}
 	}

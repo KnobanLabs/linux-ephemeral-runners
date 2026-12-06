@@ -106,6 +106,9 @@ func TestEnsureScaleSet(t *testing.T) {
 		otherGrp  bool             // ... or is in another runner group
 		noGroup   bool             // ... or carries no runner group
 		assigned  int
+		busy      int  // runners GitHub counts as busy on the set
+		running   int  // jobs GitHub counts as running on it
+		nilStats  bool // GitHub gives no statistics
 		nameOnly  bool
 		calls     []string
 		wantErr   string
@@ -126,6 +129,11 @@ func TestEnsureScaleSet(t *testing.T) {
 			calls: []string{"get"}, wantErr: "not deleting it"},
 		{name: "no group in the response: taken as the one looked up", existing: labelsOf("acme-tiny"), noGroup: true,
 			calls: recreate},
+		{name: "busy runners: not deleted", existing: labelsOf("acme-tiny"), busy: 1,
+			calls: []string{"get"}, wantErr: "has 1 busy runners and 0 running jobs"},
+		{name: "running jobs: not deleted", existing: labelsOf("acme-tiny"), running: 2,
+			calls: []string{"get"}, wantErr: "has 0 busy runners and 2 running jobs"},
+		{name: "no statistics: re-created, with a warning", existing: labelsOf("acme-tiny"), nilStats: true, calls: recreate},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeScaleSets{sets: map[string]*scaleset.RunnerScaleSet{}, nextID: 10, nameOnly: c.nameOnly}
@@ -140,12 +148,15 @@ func TestEnsureScaleSet(t *testing.T) {
 				if c.noGroup {
 					group = 0
 				}
+				st := &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: c.assigned, TotalBusyRunners: c.busy, TotalRunningJobs: c.running}
+				if c.nilStats {
+					st = nil
+				}
 				// Stored under the pool's name: what a lookup by it returns.
-				f.sets[pool.Name] = &scaleset.RunnerScaleSet{ID: 7, Name: name, RunnerGroupID: group, Labels: c.existing,
-					Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: c.assigned}}
+				f.sets[pool.Name] = &scaleset.RunnerScaleSet{ID: 7, Name: name, RunnerGroupID: group, Labels: c.existing, Statistics: st}
 			}
 			var logs bytes.Buffer
-			got, err := ensureScaleSet(context.Background(), f, slog.New(slog.NewTextHandler(&logs, nil)), 1, pool)
+			got, err := ensureScaleSet(context.Background(), f, slog.New(slog.NewTextHandler(&logs, nil)), testGuard(t), 1, pool)
 			if !slices.Equal(f.calls, c.calls) {
 				t.Errorf("calls = %v, want %v", f.calls, c.calls)
 			}
@@ -194,7 +205,7 @@ func TestEnsureScaleSetDeleteFails(t *testing.T) {
 		"p": {ID: 7, Name: "p", RunnerGroupID: 1, Labels: labelsOf("old")},
 	}}}
 	pool := Pool{Name: "p", Labels: []string{"new"}}
-	if _, err := ensureScaleSet(context.Background(), f, slog.New(slog.DiscardHandler), 1, pool); err == nil || !strings.Contains(err.Error(), "delete scale set") {
+	if _, err := ensureScaleSet(context.Background(), f, slog.New(slog.DiscardHandler), testGuard(t), 1, pool); err == nil || !strings.Contains(err.Error(), "delete scale set") {
 		t.Fatalf("err = %v", err)
 	}
 	if slices.Contains(f.calls, "create") {

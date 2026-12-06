@@ -159,6 +159,9 @@ func (d *Duration) UnmarshalText(b []byte) error {
 var (
 	deploymentNameRE = regexp.MustCompile(`^[a-z0-9]+$`)
 	imageNameRE      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	// poolNameRE is what a runner name may hold; a pool's name also goes
+	// unescaped into the scale set lookup's query.
+	poolNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
 const defaultConfigDir = "/etc/ephemeral-runners"
@@ -316,11 +319,13 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("image_disk_gb must be at least 20"))
 	}
 	// Two deployments registering the same scale set would fight over its
-	// message session.
+	// message session, and each start would re-create it if their labels
+	// differ. The name is compared ignoring case, as GitHub does, and in any
+	// runner group, which covers the same group too.
 	owner := map[string]string{}
 	for _, d := range c.Deployments {
 		for _, p := range d.Pools {
-			key := strings.ToLower(strings.TrimSuffix(d.RegistrationURL, "/")) + " " + p.Name
+			key := strings.ToLower(strings.TrimSuffix(d.RegistrationURL, "/")) + " " + strings.ToLower(p.Name)
 			if other, ok := owner[key]; ok {
 				errs = append(errs, fmt.Errorf("deployments %q and %q both define pool %q for %s", other, d.Name, p.Name, d.RegistrationURL))
 			}
@@ -357,13 +362,17 @@ func (d *Deployment) Validate() error {
 		if p.Name == "" || p.Image == "" {
 			errs = append(errs, fmt.Errorf("pool %q: name and image are required", p.Name))
 		}
+		if p.Name != "" && !poolNameRE.MatchString(p.Name) {
+			errs = append(errs, fmt.Errorf("pool %q: name must be letters, digits, '.', '-' and '_', starting with a letter or digit", p.Name))
+		}
 		if p.Image != "" && !imageNameRE.MatchString(p.Image) {
 			errs = append(errs, fmt.Errorf("pool %q: image %q must be a plain name such as ubuntu-24.04", p.Name, p.Image))
 		}
-		if seen[p.Name] {
+		// GitHub matches a scale set's name ignoring case.
+		if seen[strings.ToLower(p.Name)] {
 			errs = append(errs, fmt.Errorf("pool %q: duplicate name", p.Name))
 		}
-		seen[p.Name] = true
+		seen[strings.ToLower(p.Name)] = true
 		if n := runnerNameLen(p.Name); p.Name != "" && n > maxRunnerName {
 			errs = append(errs, fmt.Errorf("pool %q: its runners' names would be %d characters (the name plus 9), past the %d GitHub is taken to allow", p.Name, n, maxRunnerName))
 		}
@@ -407,6 +416,12 @@ func (h HostConfig) PreloadRecordPath(name string) string {
 // image left free on its /, for check to compare with the pools' free_disk_gb.
 func (h HostConfig) FreeDiskRecordPath(name string) string {
 	return filepath.Join(h.StateDir, "images", name+".free")
+}
+
+// recreateGuard keeps a deployment's re-create records in
+// state_dir/recreated/.
+func (h HostConfig) recreateGuard(deployment string) recreateGuard {
+	return recreateGuard{dir: filepath.Join(h.StateDir, "recreated"), deployment: deployment, now: time.Now}
 }
 
 // VMsDir holds one directory per running VM.

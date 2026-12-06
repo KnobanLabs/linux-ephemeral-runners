@@ -119,6 +119,15 @@ the stop was cancelled. A pool whose name leaves the config is not deleted
 by the controller, which no longer knows of it: delete its scale set with
 `remove-scale-sets`.
 
+A start that would re-create a set is refused while GitHub counts busy
+runners or running jobs on it (exit 1, retried), within an hour of the
+pool's last re-create, or after GitHub didn't keep its labels (exit 3, held
+until a label change or until you remove its record in
+`state_dir/recreated/`); and pool names must be letters, digits, `.`, `-`
+and `_`, unique ignoring case across a host's deployments for one
+registration URL. A failure on one pool stops the host's other pools too,
+until it's fixed.
+
 For what labels route and don't separate, and how to run jobs of several
 sizes, see [Pools of several sizes](#pools-of-several-sizes).
 
