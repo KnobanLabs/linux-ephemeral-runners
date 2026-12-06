@@ -95,8 +95,29 @@ also has labels must add the name to `labels`. Do that, or move such
 workflows to a label, before updating a host from a version that also
 registered the name: jobs queued under a name that stops being a label wait
 for a runner nobody serves. `ephemeral-runners check`, which `install.sh`
-runs, prints the labels GitHub holds for each pool's scale set, and which
-change on the controller's next start.
+runs, prints the labels GitHub holds for each pool's scale set; for one
+whose labels differ from the config's it says "labels differ: the set will
+be re-created at the next start".
+
+GitHub keeps a scale set's labels as they were created: it accepts an update
+of them and changes nothing. So when a pool's labels change, the
+controller's next start deletes its scale set and creates it again with the
+new labels, under the same name and with a new id, and logs both ids. It
+then reads the labels GitHub holds back, and stops with an error if they
+aren't the config's (a server that doesn't allow custom labels keeps only
+the name). It then exits with status 3, which the systemd unit doesn't
+restart on, so it doesn't delete and re-create the set again every 30
+seconds; fix the labels or the server, then start it. A host updating from
+a version that registered the name among a pool's labels finds them
+differing at its first start, so it re-creates every pool that has labels
+then too. A job still assigned to the old scale set has no documented fate
+once the set is deleted: it may be requeued for another set with its label,
+or cancelled. So change a pool's labels only while the host is drained:
+stop the controller once it has no VM (see _Stopping gracefully_ under
+[Operating](#operating)), and check afterwards that no job queued before
+the stop was cancelled. A pool whose name leaves the config is not deleted
+by the controller, which no longer knows of it: delete its scale set with
+`remove-scale-sets`.
 
 For what labels route and don't separate, and how to run jobs of several
 sizes, see [Pools of several sizes](#pools-of-several-sizes).
@@ -129,7 +150,8 @@ the [security model](#security-model).
 
 On GitHub, a deployment is the org's GitHub App plus one runner scale set per
 pool. The controller creates the scale sets on first run and reuses them by name
-afterwards, so workflows don't change when the host or the maintainer does.
+afterwards, so workflows don't change when the host or the maintainer does. A
+set whose labels no longer match the config is re-created, with a new id.
 
 ## Setting up a host
 

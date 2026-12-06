@@ -16,6 +16,10 @@ Group=ephrunner
 ExecStart=/usr/local/bin/ephemeral-runners -config-dir /etc/ephemeral-runners run
 Restart=always
 RestartSec=30
+# Exit status 3: GitHub doesn't keep a scale set's labels. Starting again
+# would delete and re-create the set again to the same end, so it waits for
+# the operator.
+RestartPreventExitStatus=3
 # Must exceed drain_timeout in host.toml, plus about a minute for the last
 # VMs to stop and their registrations to be removed.
 TimeoutStopSec=180
