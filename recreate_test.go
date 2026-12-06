@@ -68,7 +68,7 @@ func TestRecreateBlockedAfterLabelsNotKept(t *testing.T) {
 	if err := start("b"); !errors.Is(err, errLabelsNotKept) {
 		t.Fatalf("first start: %v", err)
 	}
-	if _, err := os.Stat(guard.path("p") + ".blocked"); err != nil {
+	if _, err := os.Stat(guard.blockedPath("p")); err != nil {
 		t.Fatalf("no block recorded: %v", err)
 	}
 	// The second start, a day later: held, no delete.
@@ -85,7 +85,7 @@ func TestRecreateBlockedAfterLabelsNotKept(t *testing.T) {
 	if err := start("c"); err != nil || !slices.Contains(f.calls, "delete") {
 		t.Fatalf("after a label change: %v, calls %v", err, f.calls)
 	}
-	if _, err := os.Stat(guard.path("p") + ".blocked"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(guard.blockedPath("p")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the block is still there: %v", err)
 	}
 }
@@ -100,7 +100,7 @@ func TestRecreateRecordRemoved(t *testing.T) {
 	if err := guard.check("p", []string{"b"}); !errors.Is(err, errRecreateHeld) {
 		t.Fatalf("check = %v, want a hold", err)
 	}
-	if err := os.Remove(guard.path("p") + ".blocked"); err != nil {
+	if err := os.Remove(guard.blockedPath("p")); err != nil {
 		t.Fatal(err)
 	}
 	if err := guard.check("p", []string{"b"}); err != nil {
@@ -130,11 +130,92 @@ func TestRecreateGuardState(t *testing.T) {
 	if err := guard.block("p", 12, []string{"c"}); err != nil {
 		t.Fatal(err)
 	}
-	if s := state(); !strings.Contains(s, "recreateBlocked="+guard.path("p")+".blocked") {
+	if s := state(); !strings.Contains(s, "recreateBlocked="+guard.blockedPath("p")) {
 		t.Fatalf("state when blocked: %s", s)
 	}
-	fi, err := os.Stat(guard.path("p"))
+	fi, err := os.Stat(guard.recordPath("p"))
 	if err != nil || fi.Mode().Perm() != 0o640 {
 		t.Fatalf("record mode %v, %v; want 0640", fi.Mode().Perm(), err)
+	}
+}
+
+// readBackFails fails every read-back by id, as a lookup can after a create.
+type readBackFails struct{ *fakeScaleSets }
+
+func (r *readBackFails) GetRunnerScaleSetByID(context.Context, int) (*scaleset.RunnerScaleSet, error) {
+	r.calls = append(r.calls, "getByID")
+	return nil, errors.New("unavailable")
+}
+
+// The record is written before the delete, so a start that fails after it
+// still holds the next one for the hour.
+func TestRecreateRecordedBeforeDelete(t *testing.T) {
+	now := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
+	guard := recreateGuard{dir: t.TempDir(), deployment: "acme", now: func() time.Time { return now }}
+	f := &readBackFails{&fakeScaleSets{sets: map[string]*scaleset.RunnerScaleSet{
+		"p": {ID: 7, Name: "p", RunnerGroupID: 1, Labels: labelsOf("a")},
+	}, nextID: 10, nameOnly: true}}
+	pool := Pool{Name: "p", Labels: []string{"b"}}
+	if _, err := ensureScaleSet(context.Background(), f, slog.New(slog.DiscardHandler), guard, 1, pool); err == nil || errors.Is(err, errLabelsNotKept) {
+		t.Fatalf("first start: %v, want the read-back's error", err)
+	}
+	now = now.Add(10 * time.Minute)
+	f.calls = nil
+	if _, err := ensureScaleSet(context.Background(), f, slog.New(slog.DiscardHandler), guard, 1, pool); !errors.Is(err, errRecreateHeld) {
+		t.Fatalf("second start: %v, want a hold", err)
+	}
+	if slices.Contains(f.calls, "delete") {
+		t.Fatalf("deleted again after a failed read-back: %v", f.calls)
+	}
+}
+
+// A record that can't be written means no delete: nothing would hold the
+// next start.
+func TestRecreateRecordUnwritable(t *testing.T) {
+	guard := testGuard(t)
+	if err := os.Chmod(guard.dir, 0o500); err != nil { // readable, not writable
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(guard.dir, 0o700) })
+	f := &fakeScaleSets{sets: map[string]*scaleset.RunnerScaleSet{
+		"p": {ID: 7, Name: "p", RunnerGroupID: 1, Labels: labelsOf("a")},
+	}, nextID: 10}
+	_, err := ensureScaleSet(context.Background(), f, slog.New(slog.DiscardHandler), guard, 1, Pool{Name: "p", Labels: []string{"b"}})
+	if err == nil || !strings.Contains(err.Error(), "not deleting it") || slices.Contains(f.calls, "delete") {
+		t.Fatalf("err %v, calls %v; want no delete", err, f.calls)
+	}
+}
+
+// A record that can't be read, or has no time, holds: what it held is
+// unknown.
+func TestRecreateRecordUnreadable(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "not JSON": "{", "no time": "{}"} {
+		guard := testGuard(t)
+		if err := os.MkdirAll(guard.dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(guard.recordPath("p"), []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := guard.check("p", []string{"b"}); !errors.Is(err, errRecreateHeld) || !strings.Contains(err.Error(), "can't read") {
+			t.Errorf("%s: check = %v, want a hold", name, err)
+		}
+	}
+}
+
+// Each pool's records are its own, whatever its name, and a name differing
+// only in case is the same pool.
+func TestRecreateRecordNames(t *testing.T) {
+	guard := testGuard(t)
+	if err := guard.block("p", 11, []string{"b"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"p.blocked", "p.record", "p.tmp", "p.blocked.tmp"} {
+		if err := guard.check(other, []string{"b"}); err != nil {
+			t.Errorf("pool %q held by pool p's block: %v", other, err)
+		}
+	}
+	if err := guard.check("P", []string{"b"}); !errors.Is(err, errRecreateHeld) {
+		t.Errorf("pool P not held by pool p's block: %v", err)
 	}
 }

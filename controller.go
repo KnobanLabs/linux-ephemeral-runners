@@ -146,6 +146,11 @@ func ensureScaleSet(ctx context.Context, client scaleSetClient, log *slog.Logger
 			attrs = append(attrs, slog.Int("assignedJobs", st.TotalAssignedJobs))
 		}
 		log.Warn("Re-creating the scale set to change its labels", attrs...)
+		// Recorded first, so a start that fails anywhere after the
+		// delete still holds the next one.
+		if err := guard.recreating(pool.Name, existing.ID, labelNames(labels)); err != nil {
+			return nil, fmt.Errorf("record the re-create of scale set %q before deleting it: %w; not deleting it", pool.Name, err)
+		}
 		if err := client.DeleteRunnerScaleSet(ctx, existing.ID); err != nil {
 			return nil, fmt.Errorf("delete scale set %q to change its labels: %w", pool.Name, err)
 		}

@@ -183,6 +183,9 @@ func TestEnsureScaleSet(t *testing.T) {
 			if said := strings.Contains(logs.String(), "assignedJobs=2"); said != (c.assigned > 0) {
 				t.Errorf("assigned jobs logged %v:\n%s", said, logs.String())
 			}
+			if warned := strings.Contains(logs.String(), "level=WARN msg=\"GitHub gave no statistics"); warned != c.nilStats {
+				t.Errorf("missing statistics warned %v:\n%s", warned, logs.String())
+			}
 		})
 	}
 }

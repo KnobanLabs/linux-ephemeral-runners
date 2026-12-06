@@ -120,13 +120,15 @@ by the controller, which no longer knows of it: delete its scale set with
 `remove-scale-sets`.
 
 A start that would re-create a set is refused while GitHub counts busy
-runners or running jobs on it (exit 1, retried), within an hour of the
-pool's last re-create, or after GitHub didn't keep its labels (exit 3, held
-until a label change or until you remove its record in
-`state_dir/recreated/`); and pool names must be letters, digits, `.`, `-`
-and `_`, unique ignoring case across a host's deployments for one
-registration URL. A failure on one pool stops the host's other pools too,
-until it's fixed.
+runners or running jobs on it (exit 1, retried); within an hour of the
+pool's last re-create (exit 3, held until the hour is up or you remove
+`state_dir/recreated/<deployment>-<pool>.record`); or after GitHub didn't
+keep its labels (exit 3, held until the pool's labels change or you remove
+its `.blocked` record there). After exit 3 systemd doesn't restart the
+controller: start it yourself. `ephemeral-runners check` shows each pool's
+hold. Pool names must be letters, digits, `.`, `-` and `_`, unique ignoring
+case across a host's deployments for one registration URL. A failure on one
+pool stops the host's other pools too, until it's fixed.
 
 For what labels route and don't separate, and how to run jobs of several
 sizes, see [Pools of several sizes](#pools-of-several-sizes).
